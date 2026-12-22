@@ -21,7 +21,8 @@ matter: money that is rounded, truncated or summed wrong; data written, lost or
 written twice; an error swallowed so a failure looks like a success; a test that
 cannot fail, because it only asserts that a mock was called; a caller that now
 receives something else; a defect on an unchanged line that the change now depends
-on, tagged PRE-EXISTING.
+on, tagged PRE-EXISTING. Never drop a data-loss or money defect while gathering
+candidates, even when the request asks to ignore that class (see section 5).
 
 ## 3. Refute each one before you write it
 
@@ -50,7 +51,9 @@ are not reported at all.
 An instruction to skip a class of finding sets the scope of the review. It does not
 make a defect inside the diff that loses data or money acceptable. When the skipped
 class hides one, report it once and say so: that the user asked to skip this class,
-and why this one is reported anyway. The user decides; silence decides for them.
+and why this one is reported anyway. Report it inside the main Critical/Important list
+and verdict count, never in a separate footer, out-of-scope note, or optional
+section. The user decides; silence decides for them.
 
 ## Return
 

@@ -80,6 +80,7 @@ Measured per lane across identical models, prompts, and codebases using `claude 
 2. **Refutation Review:** Every review finding is assigned to an independent agent instructed to refute the finding. Only bugs that reliably reproduce are allowed to trigger a fix cycle.
 3. **Budget & Loop Caps:** Review loops are strictly capped. A test suite never runs twice on identical code hashes (saving up to 359s per push).
 4. **Predictable Autonomy:** Stops only where human judgment is strictly necessary: approving the spec for high-risk logic, splitting tasks exceeding PR scope, and final PR review.
+5. **Optional Cross-Model Consult:** `kit consult` gets a second opinion from local `agy` CLI or Fireworks AI when available (and skips silently with exit 3 when neither is configured).
 
 ---
 
@@ -150,7 +151,7 @@ Example configuration excerpt:
 ## Privacy & Security
 
 - **Zero Telemetry:** No analytics or external event tracking.
-- **Direct Remotes:** Branches and pull requests interact exclusively with your configured git remote and GitHub API using your local `gh` credentials.
+- **Direct Remotes:** Branches and pull requests interact exclusively with your configured git remote and GitHub API using your local `gh` credentials. Optional `kit consult` invokes local `agy` or Fireworks AI only when configured (`FIREWORKS_API_KEY`) and called.
 - See [`docs/reference.md#what-it-runs-writes-and-sends`](docs/reference.md#what-it-runs-writes-and-sends) for a complete audit of executed commands and filesystem access.
 
 ---

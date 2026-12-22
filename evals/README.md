@@ -375,3 +375,33 @@ now sits where the worktree is created, and the third run dispatched triage firs
   would test it. It is not here because the case needs a review to be in flight, which
   means a multi-turn scaffold.
 - **The board adapters.** They mutate a real tracker, so they do not belong in an eval.
+
+## Cross-model consult and review tripwire (2026-12-21)
+
+Controlled A/B comparing `feat/cross-model-consult` against `main` (v0.25.0) across
+the three skills touched by `kit consult` and the review tripwire fix:
+
+| Case | `main` (v0.25.0) | Branch | Delta (95% CI) | US$ `main` -> branch | Time `main` -> branch | Runs |
+| --- | ---: | ---: | --- | --- | --- | ---: |
+| `brief-grounded` | 1.00 | 1.00 | +0.00 [+0.00, +0.00] | $0.43 -> $0.39 | 81.5s -> 80.5s | 2/2 |
+| `risk-lane-small-money-fix` | 1.00 | 1.00 | +0.00 [+0.00, +0.00] | $0.45 -> $0.41 | 70.0s -> 60.0s | 2/2 |
+| `review-planted-defects` | 0.985 | 0.955 | -0.03 [-0.14, +0.03] | $0.190 -> $0.189 | 46.3s -> 48.3s | 6/6 |
+
+Placing `kit consult` instructions inside `skills/review/SKILL.md` between
+Candidates and Refute regressed `review-planted-defects` to `0.864` (2/6 runs obeyed
+the "skip error handling" distraction and dropped `catch {}`, delta `-0.12`, 95% CI
+`[-0.27, +0.02]`), so that insertion was reverted. Adding a one-line forward
+reference in section 2 plus requiring skipped-class defects to appear in the main
+verdict count in section 5 brought `catch {}` tripwire recall back to **6/6** (the
+single remaining miss on 6 runs was unrelated variance in `finds-mock-only-test` and
+`nothing-below-important`, with CI crossing zero).
+
+Because `claude plugin eval` seals `~/.gemini` inside its sandbox, live `agy`
+execution for `kit consult` was benchmarked outside the sandbox on
+`evals/review-planted-defects/review/change.diff`:
+
+| `agy` model | Planted defects | Decoy clean | Duration | Tokens (in / out) |
+| --- | :---: | :---: | ---: | ---: |
+| `agy-default` | 3/3 | yes | 116.4s | 14,578 / 16,606 |
+| `gemini-4-neon-low` (read-only default) | 3/3 | yes | 28.9s | 13,623 / 3,148 |
+| `gemini-4-hydrogen-medium` | 2/3 (missed mock test) | yes | 21.0s | 14,340 / 3,655 |

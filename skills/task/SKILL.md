@@ -229,6 +229,7 @@ Not a subagent. Ask yourself, in writing:
 2. Which file in scope has no criterion attached, and which criterion has no file?
 3. Which invariant above applies and is not stated?
 4. What would make this "the spec was wrong" rather than "the code was wrong"?
+5. On risk/architecture changes, if `kit consult status` shows an advisor, run `kit consult ask --role architecture` (skip on exit 3).
 
 ## Stage 2 · The worktree, and on the risk lane the tests
 

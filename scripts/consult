@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+"""Optional cross-model advisor for task-funnel via agy CLI and/or Fireworks AI.
+
+    kit consult status [--json]
+    kit consult ask --role <architecture|plan|review|implement> [options]
+
+Exits 0 on status (always) and on a successful ask. Exits 3 when no provider
+is available in this environment so callers can skip cleanly.
+"""
+import argparse
+import datetime
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+DEFAULT_FIREWORKS_URL = "https://api.fireworks.ai/inference/v1/messages"
+DEFAULT_FIREWORKS_MODEL = "accounts/fireworks/models/deepseek-v4p1-flash"
+DEFAULT_AGY_READONLY_MODEL = "gemini-4-neon-low"
+DEFAULT_LOG_PATH = os.path.expanduser("~/.claude/task-funnel/consult-telemetry.jsonl")
+DEFAULT_TIMEOUT = 180
+MAX_FILE_BYTES = 120 * 1024
+DEFAULT_FW_IN_PER_M = 0.20
+DEFAULT_FW_OUT_PER_M = 0.60
+
+ROLE_PROMPTS = {
+    "architecture": (
+        "Critique the proposed architecture or design for hidden coupling, invalid assumptions, "
+        "irreversible risks, missing edge cases, and simpler alternatives. "
+        "Return concise bullet findings graded CRITICAL, IMPORTANT, or ALTERNATIVE."
+    ),
+    "plan": (
+        "Stress-test the proposed plan or brief for gaps, ambiguous acceptance criteria, "
+        "missing verification steps, and hidden dependencies. Return concise bullets."
+    ),
+    "review": (
+        "Review the diff strictly on the task-funnel rubric. Return "
+        "`VERDICT: <n> Critical, <n> Important` followed by findings tagged "
+        "`[Critical|Important] [CONFIRMED|PLAUSIBLE] [NEW|PRE-EXISTING] file:line`. "
+        "Report no Minor grade."
+    ),
+    "implement": (
+        "Implement the scoped change cleanly, verify with the requested command, "
+        "and report changed files and command output."
+    ),
+}
+
+
+def fireworks_key():
+    return os.environ.get("FIREWORKS_API_KEY") or os.environ.get("KIT_FIREWORKS_API_KEY") or ""
+
+
+def fireworks_url():
+    return os.environ.get("KIT_FIREWORKS_URL") or DEFAULT_FIREWORKS_URL
+
+
+def fireworks_model(override=None):
+    return override or os.environ.get("KIT_FIREWORKS_MODEL") or DEFAULT_FIREWORKS_MODEL
+
+
+def detect_providers(model_override=None):
+    agy_disabled = os.environ.get("KIT_CONSULT_DISABLE_AGY") == "1"
+    fw_disabled = os.environ.get("KIT_CONSULT_DISABLE_FIREWORKS") == "1"
+    agy_path = None if agy_disabled else shutil.which("agy")
+    fw_avail = (not fw_disabled) and bool(fireworks_key())
+
+    available = []
+    if agy_path:
+        available.append("agy")
+    if fw_avail:
+        available.append("fireworks")
+
+    return {
+        "available": available,
+        "agy": {"available": bool(agy_path), "path": agy_path},
+        "fireworks": {
+            "available": fw_avail,
+            "model": fireworks_model(model_override),
+            "url": fireworks_url(),
+        },
+    }
+
+
+def resolve_provider(requested, info):
+    avail = info["available"]
+    if requested == "auto":
+        if "agy" in avail:
+            return "agy"
+        if "fireworks" in avail:
+            return "fireworks"
+        return None
+    if requested in avail:
+        return requested
+    return None
+
+
+def read_attached_file(path):
+    with open(path, "rb") as fh:
+        raw = fh.read(MAX_FILE_BYTES + 1)
+    truncated = len(raw) > MAX_FILE_BYTES
+    text = raw[:MAX_FILE_BYTES].decode("utf-8", errors="replace")
+    if truncated:
+        text += f"\n[... truncated at {MAX_FILE_BYTES} bytes ...]"
+    return f"=== FILE: {path} ===\n{text}\n=== END FILE: {path} ==="
+
+
+def build_user_prompt(prompt_text, files):
+    parts = []
+    if prompt_text:
+        parts.append(prompt_text.strip())
+    for path in files or []:
+        parts.append(read_attached_file(path))
+    return "\n\n".join(parts).strip()
+
+
+def log_telemetry(log_path, entry):
+    if not log_path:
+        return
+    try:
+        parent = os.path.dirname(os.path.abspath(log_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def extract_agy_response(raw_stdout):
+    text = raw_stdout.strip()
+    input_tokens = 0
+    output_tokens = 0
+    cost_usd = 0.0
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return text, input_tokens, output_tokens, cost_usd
+
+    if isinstance(data, dict):
+        status = data.get("status")
+        if status is not None and status != "SUCCESS":
+            raise RuntimeError(f"agy returned status={status}")
+        response = None
+        for key in ("result", "response", "text", "content"):
+            val = data.get(key)
+            if isinstance(val, str):
+                response = val
+                break
+            if isinstance(val, list):
+                chunks = [
+                    item.get("text", "")
+                    for item in val
+                    if isinstance(item, dict) and isinstance(item.get("text"), str)
+                ]
+                if chunks:
+                    response = "\n".join(chunks)
+                    break
+        if response is None:
+            response = text
+
+        usage = data.get("usage")
+        if isinstance(usage, dict):
+            input_tokens = int(usage.get("input_tokens") or usage.get("inputTokens") or 0)
+            output_tokens = int(usage.get("output_tokens") or usage.get("outputTokens") or 0)
+        raw_cost = data.get("costUsd")
+        if raw_cost is None:
+            raw_cost = data.get("cost_usd")
+        if isinstance(raw_cost, (int, float)):
+            cost_usd = float(raw_cost)
+        return response, input_tokens, output_tokens, cost_usd
+
+    return text, input_tokens, output_tokens, cost_usd
+
+
+def run_agy(agy_path, role, system_prompt, user_prompt, model, timeout):
+    read_only = role != "implement"
+    effective_system = system_prompt
+    if read_only:
+        effective_system = (
+            f"{system_prompt}\n"
+            "Answer directly in one turn from the provided text without calling tools, skills, or external files."
+        )
+    full_prompt = f"{effective_system}\n\n{user_prompt}" if user_prompt else effective_system
+    cmd = [
+        agy_path,
+        "-p",
+        full_prompt,
+        "--output-format",
+        "json",
+        "--no-server",
+        "--disable-slash-commands",
+        "--print-timeout",
+        f"{timeout}s",
+    ]
+    chosen_model = model or os.environ.get("KIT_AGY_MODEL") or (DEFAULT_AGY_READONLY_MODEL if read_only else None)
+    if chosen_model:
+        cmd.extend(["--model", chosen_model])
+    if not read_only:
+        cmd.extend(["--mode", "auto"])
+
+    child_env = os.environ.copy()
+    child_env["KIT_CONSULT_DISABLE_AGY"] = "1"
+    if read_only:
+        child_env["KIT_CONSULT_DISABLE_FIREWORKS"] = "1"
+
+    run_cwd = "/tmp" if read_only else None
+    start = time.monotonic()
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=run_cwd, env=child_env)
+    duration_ms = int((time.monotonic() - start) * 1000)
+
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or f"agy exited {proc.returncode}").strip()
+        raise RuntimeError(f"agy failed (exit {proc.returncode}): {err}")
+
+    response, in_tok, out_tok, cost_usd = extract_agy_response(proc.stdout)
+    if not response.strip():
+        raise RuntimeError("agy returned an empty response")
+    return {
+        "response": response,
+        "model": chosen_model or "agy-default",
+        "duration_ms": duration_ms,
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+        "est_cost_usd": cost_usd,
+    }
+
+
+def fireworks_rates():
+    try:
+        in_rate = float(os.environ.get("KIT_FIREWORKS_PRICE_IN_PER_M", DEFAULT_FW_IN_PER_M))
+    except ValueError:
+        in_rate = DEFAULT_FW_IN_PER_M
+    try:
+        out_rate = float(os.environ.get("KIT_FIREWORKS_PRICE_OUT_PER_M", DEFAULT_FW_OUT_PER_M))
+    except ValueError:
+        out_rate = DEFAULT_FW_OUT_PER_M
+    return in_rate, out_rate
+
+
+def run_fireworks(role, system_prompt, user_prompt, model, timeout):
+    key = fireworks_key()
+    url = fireworks_url()
+    chosen_model = fireworks_model(model)
+    payload = {
+        "model": chosen_model,
+        "max_tokens": 4096,
+        "system": system_prompt,
+        "messages": [{"role": "user", "content": user_prompt}],
+    }
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {key}",
+            "x-api-key": key,
+            "anthropic-version": "2023-06-01",
+        },
+    )
+
+    start = time.monotonic()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:400]
+        if key:
+            detail = detail.replace(key, "<redacted>")
+        raise RuntimeError(f"fireworks HTTP {exc.code}: {detail}") from None
+    except urllib.error.URLError as exc:
+        reason = str(exc.reason)
+        if key:
+            reason = reason.replace(key, "<redacted>")
+        raise RuntimeError(f"fireworks request failed: {reason}") from None
+
+    duration_ms = int((time.monotonic() - start) * 1000)
+    data = json.loads(raw)
+    chunks = []
+    for block in data.get("content") or []:
+        if isinstance(block, dict) and block.get("type") == "text":
+            chunks.append(block.get("text") or "")
+    response = "\n".join(chunks).strip() if chunks else raw.strip()
+
+    usage = data.get("usage") or {}
+    in_tok = int(usage.get("input_tokens") or 0)
+    out_tok = int(usage.get("output_tokens") or 0)
+    in_rate, out_rate = fireworks_rates()
+    est_cost_usd = round((in_tok * in_rate + out_tok * out_rate) / 1_000_000, 6)
+
+    return {
+        "response": response,
+        "model": data.get("model") or chosen_model,
+        "duration_ms": duration_ms,
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+        "est_cost_usd": est_cost_usd,
+    }
+
+
+def cmd_status(args):
+    info = detect_providers()
+    if args.json:
+        print(json.dumps(info, indent=2))
+    else:
+        avail = ", ".join(info["available"]) if info["available"] else "none"
+        print(f"available: {avail}")
+        agy = info["agy"]
+        print(f"agy: {'yes (' + agy['path'] + ')' if agy['available'] else 'no'}")
+        fw = info["fireworks"]
+        print(f"fireworks: {'yes (' + fw['model'] + ')' if fw['available'] else 'no (FIREWORKS_API_KEY unset)'}")
+    return 0
+
+
+def cmd_ask(args):
+    info = detect_providers(args.model)
+    provider = resolve_provider(args.provider, info)
+    if provider is None:
+        if args.provider == "auto":
+            msg = "CONSULT_UNAVAILABLE: neither agy nor FIREWORKS_API_KEY is available in this environment"
+        else:
+            msg = f"CONSULT_UNAVAILABLE: provider '{args.provider}' is not available in this environment"
+        print(msg, file=sys.stderr)
+        return 3
+
+    prompt_text = args.prompt
+    if prompt_text is None and not sys.stdin.isatty():
+        prompt_text = sys.stdin.read()
+
+    try:
+        user_prompt = build_user_prompt(prompt_text or "", args.file)
+    except OSError as exc:
+        print(f"failed to read attached file: {exc}", file=sys.stderr)
+        return 1
+
+    if not user_prompt:
+        print("empty prompt: pass --prompt, --file, or pipe content on stdin", file=sys.stderr)
+        return 2
+
+    log_path = None if args.no_log else (args.log or os.environ.get("KIT_CONSULT_LOG") or DEFAULT_LOG_PATH)
+    system_prompt = ROLE_PROMPTS[args.role]
+    timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    start_wall = time.monotonic()
+
+    try:
+        if provider == "agy":
+            result = run_agy(info["agy"]["path"], args.role, system_prompt, user_prompt, args.model, args.timeout)
+        else:
+            result = run_fireworks(args.role, system_prompt, user_prompt, args.model, args.timeout)
+    except subprocess.TimeoutExpired:
+        duration_ms = int((time.monotonic() - start_wall) * 1000)
+        log_telemetry(log_path, {
+            "timestamp": timestamp,
+            "role": args.role,
+            "provider": provider,
+            "model": args.model or ("agy-default" if provider == "agy" else fireworks_model()),
+            "duration_ms": duration_ms,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "est_cost_usd": 0.0,
+            "exit_code": 124,
+        })
+        print(f"{provider} timed out after {args.timeout}s", file=sys.stderr)
+        return 124
+    except (RuntimeError, json.JSONDecodeError, ValueError) as exc:
+        duration_ms = int((time.monotonic() - start_wall) * 1000)
+        log_telemetry(log_path, {
+            "timestamp": timestamp,
+            "role": args.role,
+            "provider": provider,
+            "model": args.model or ("agy-default" if provider == "agy" else fireworks_model()),
+            "duration_ms": duration_ms,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "est_cost_usd": 0.0,
+            "exit_code": 1,
+        })
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    log_telemetry(log_path, {
+        "timestamp": timestamp,
+        "role": args.role,
+        "provider": provider,
+        "model": result["model"],
+        "duration_ms": result["duration_ms"],
+        "input_tokens": result["input_tokens"],
+        "output_tokens": result["output_tokens"],
+        "est_cost_usd": result["est_cost_usd"],
+        "exit_code": 0,
+    })
+
+    if args.json:
+        output = {
+            "provider": provider,
+            "model": result["model"],
+            "role": args.role,
+            "duration_ms": result["duration_ms"],
+            "input_tokens": result["input_tokens"],
+            "output_tokens": result["output_tokens"],
+            "est_cost_usd": result["est_cost_usd"],
+            "response": result["response"],
+        }
+        print(json.dumps(output, indent=2, ensure_ascii=False))
+    else:
+        print(result["response"])
+    return 0
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="kit consult", description="Optional cross-model advisor via agy or Fireworks AI.")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_status = sub.add_parser("status", help="Report available advisors without failing.")
+    p_status.add_argument("--json", action="store_true", help="Emit JSON status.")
+    p_status.set_defaults(func=cmd_status)
+
+    p_ask = sub.add_parser("ask", help="Request a second opinion or scoped task from an advisor.")
+    p_ask.add_argument("--role", choices=sorted(ROLE_PROMPTS), default="architecture")
+    p_ask.add_argument("--provider", choices=("auto", "agy", "fireworks"), default="auto")
+    p_ask.add_argument("--model", default=None)
+    p_ask.add_argument("--file", action="append", default=[])
+    p_ask.add_argument("--prompt", default=None)
+    p_ask.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
+    p_ask.add_argument("--log", default=None, help="JSONL telemetry path.")
+    p_ask.add_argument("--no-log", action="store_true", help="Disable telemetry logging.")
+    p_ask.add_argument("--json", action="store_true", help="Emit structured JSON output.")
+    p_ask.set_defaults(func=cmd_ask)
+
+    return parser
+
+
+def main(argv):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

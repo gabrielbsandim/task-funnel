@@ -31,6 +31,12 @@ never touch the network.
 - **Reads outside the repository:** `kit usage` and `kit context` read this
   machine's Claude Code transcripts under `~/.claude/projects/` and Antigravity
   transcripts under `~/.gemini/antigravity*/brain/` to count tokens, locally.
+- **Optional cross-model advisor:** `kit consult ask` invokes the local `agy` CLI or
+  the Fireworks AI Anthropic-compatible endpoint (when `FIREWORKS_API_KEY` or
+  `KIT_FIREWORKS_API_KEY` is set) only when available and explicitly called. It writes
+  optional local JSONL telemetry to `~/.claude/task-funnel/consult-telemetry.jsonl`
+  (override with `--log` or disable with `--no-log`), and exits 3 cleanly when neither
+  provider is configured.
 - **Only if you opt in:** the extra hooks under [Hooks](#hooks) are copied into
   `~/.claude/hooks/` and registered in your settings by you, never by the plugin.
   `plugin-freshness` runs `claude plugin update` at most once every 6 hours.
@@ -111,7 +117,8 @@ These are commands rather than instructions, because prose does not execute:
 | `kit export-antigravity` | running two copies of the source to satisfy two strict plugin validators. Claude Code's validator requires `model: sonnet` on the cheaper agents, `hooks/hooks.json` and `commands/`, while Antigravity's `agy plugin validate --strict` rejects `sonnet`, comma-separated `tools:` strings, dot-prefixed logos, `commands/` and `hooks/hooks.json`. `kit export-antigravity` builds or installs (`--install`, `--zip`) the Antigravity bundle from the single source tree, mapping `sonnet` to `flash`, converting `commands/setup.md` to `skills/setup/SKILL.md`, and keeping both strict validators at zero warnings. |
 | `kit escapes` | not knowing whether review catches anything. A merged pull request followed within 14 days by a merged fix or revert sharing a source file is an escape, with files most pull requests touch and tests, docs and migrations excluded. Per lane, from the `<!-- funnel: ... -->` marker the body carries, and per month. `--case N --out evals` drafts an eval case from one escape. |
 | `kit rules-audit` | silent instruction bloat, rigid-word overload in `CLAUDE.md`, and conflicting rules across layers. Scans root `CLAUDE.md`/`AGENTS.md` and `@` imports, global `CLAUDE.md`, memory files, and repo skills, reporting the always-loaded line count against a 200-line budget, rigid absolutes in root files, and cross-layer contradiction candidates. |
-| `kit eval-delta <run.json>...` | an eval threshold the bare model passes too. It pools runs of `claude plugin eval --ablation with-without` and prints, per case, the score with the plugin, without it, the delta and the cost of each arm. On the runs of 2026-10-20, 3 of 6 outcome cases scored the same either way. |
+| `kit eval-delta <run.json>...` | an eval threshold the bare model passes too. It pools runs of `claude plugin eval --ablation with-without` and prints, per case, the score with the plugin, without it, the delta and the cost of each arm. `--consult-log <path>` appends external consult calls, duration and estimated USD. On the runs of 2026-10-20, 3 of 6 outcome cases scored the same either way. |
+| `kit consult [status\|ask]` | single-family blind spots in architecture, planning and review. `status` reports whether local `agy` CLI and/or Fireworks AI (`FIREWORKS_API_KEY`) are available; `ask --role <architecture\|plan\|review\|implement>` sends the prompt and attached files to the advisor (`agy` read-only roles default to `gemini-4-neon-low`; Fireworks defaults to `accounts/fireworks/models/deepseek-v4p1-flash`), logs JSONL telemetry, and exits 3 silently when neither provider is available. |
 | `kit env-access [open\|guarded]` | a sandbox and a hook refusing `.env` reads in a repository where you want the agent to manage them. `open` writes `KIT_ENV_ACCESS=open` into this repository's `.claude/settings.local.json`, which worktrees inherit, and env-guard then lets `.env*` through there; `.claude.json` and `.mcp.json` stay guarded. With no argument it prints the level, where it came from, and any `Read(...)` deny rule in your settings that still covers this repository's env files, since a deny wins. The agent cannot run `open` itself: env-guard refuses it, so the choice stays yours, typed as `! kit env-access open`. |
 | the `flaky` list | a red gate in a file the diff never touched becoming a wasted fix round. |
 

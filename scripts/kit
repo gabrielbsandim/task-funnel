@@ -29,6 +29,7 @@
 #   kit escapes                merged pull requests a later fix had to correct, by lane
 #   kit eval-delta <run.json>  the eval score with the plugin minus the score without
 #   kit eval-control build     the eval suite again, with the funnel's five rules prepended
+#   kit consult [status|ask]   cross-model second opinion via agy or Fireworks (optional)
 #   kit usage                  what the main loop spent, and what the agents spent
 #   kit doctor                 is this machine ready
 #   kit version [expected]     which copy is running, and whether it is the newest
@@ -85,6 +86,7 @@ case "$cmd" in
   escapes)  exec "$KIT_BIN/escapes" "$@" ;;
   eval-delta) exec "$KIT_BIN/eval-delta" "$@" ;;
   eval-control) exec "$KIT_BIN/eval-control" "$@" ;;
+  consult)  exec "$KIT_BIN/consult" "$@" ;;
   usage)    exec "$KIT_BIN/usage" "$@" ;;
   worktree) exec "$KIT_BIN/worktree" "$@" ;;
   board)    exec "$KIT_BIN/board-move" "$@" ;;

@@ -35,6 +35,9 @@ them.
 - Every acceptance check names a command or a test that exists, or says it is new.
 - An INFERRED fact the plan depends on is measured now, with one command, or stays
   marked so the executor measures it.
+- For architectural or ambiguous briefs, check `${CLAUDE_PLUGIN_ROOT}/scripts/kit consult status`;
+  if `agy` or `fireworks` is available, run `${CLAUDE_PLUGIN_ROOT}/scripts/kit consult ask --role plan`
+  to stress-test the draft before Stage 3. Skip silently on exit 3.
 
 ## Stage 3 · Show the draft and its questions together, then wait
 

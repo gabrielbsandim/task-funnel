@@ -203,6 +203,14 @@ it may not leave:
 Its question is: **what else already depended on what this changed, and does it still
 hold?** A finding here still needs a named consumer and a concrete failure.
 
+### Optional cross-model second opinion
+
+On the risk lane, check `kit consult status`. When `agy` or `fireworks` is available,
+you may run `kit consult ask --role review --file <diff>` alongside `funnel-reviewer`
+to catch blind spots from a second model family. Pass any Critical or Important
+findings it returns into the same `funnel-verifier` dispatch. If it exits 3, skip
+silently and continue with the normal review.
+
 ### The second round, on the risk lane only
 
 The direct lane has one round: the fix ships on its gates. The risk lane runs
