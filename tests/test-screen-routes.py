@@ -4,6 +4,7 @@ browser lens to prove a screen the branch never touched.
 
     python3 tests/test-screen-routes.py
 """
+import hashlib
 import json
 import os
 import shutil
@@ -204,6 +205,20 @@ def preflight_cases():
         write(root, ".env.lens", "KIT_T_USER=a\nKIT_T_PASS=b\n")
         code, out = pre(base)
         check("preflight: env file and credentials present, port free", (code, "ready" in out), (0, True))
+
+        def hold(folder):
+            name = "mcp-chrome-" + hashlib.sha256(folder.encode()).hexdigest()[:7]
+            profile = os.path.join(root, ".cache/ms-playwright-mcp", name)
+            os.makedirs(profile)
+            os.symlink("host-%d" % os.getpid(), os.path.join(profile, "SingletonLock"))
+
+        hold(other)
+        code, out = pre(base)
+        check("preflight: a browser another project has open does not block", (code, "held by" in out), (0, False))
+        hold(os.path.realpath(root))
+        code, out = pre(base)
+        check("preflight: one open on this project's profile does", (code, "held by" in out), (3, True))
+        shutil.rmtree(os.path.join(root, ".cache"))
 
         write(root, ".env.lens", "KIT_T_USER=a\n")
         code, out = pre(base)

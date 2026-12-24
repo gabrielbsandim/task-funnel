@@ -17,6 +17,7 @@ path rewrite. Files whose route cannot be established are reported as unresolved
 rather than dropped: an unproven screen has to be visible.
 """
 import glob
+import hashlib
 import json
 import os
 import re
@@ -235,7 +236,13 @@ def preflight(repo_root, browser):
         say(name in known, "%s %s" % (name, "is set" if name in known else
                                     "is in neither the environment nor the env file, so the screen check cannot log in"))
 
+    # Playwright names a profile after the folder its session started in, so a browser that
+    # another project has open is no obstacle here.
+    shared = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], repo_root).strip()
+    own = {hashlib.sha256(p.encode()).hexdigest()[:7] for p in (repo_root, os.path.dirname(shared))}
     for lock in glob.glob(os.path.expanduser("~/.cache/ms-playwright*/mcp-*/SingletonLock")):
+        if os.path.dirname(lock).rsplit("-", 1)[-1] not in own:
+            continue
         try:
             pid = int(os.readlink(lock).rsplit("-", 1)[-1])
             os.kill(pid, 0)

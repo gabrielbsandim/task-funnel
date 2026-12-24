@@ -272,6 +272,23 @@ def main():
         run(work, env, "add", "90", "on-top", "--from", "feat/7-slow-page")
         check("--from keeps commits that were not pushed", git(work, "rev-parse", "feat/90-on-top"),
               git(work, "rev-parse", "feat/7-slow-page"))
+        out, rc = run(work, env, "add", "9", "second-slice", "--from", "feat/9-on-top")
+        check("a second slice of one issue gets a folder of its own",
+              (rc, os.path.isdir(os.path.join(root, "wt-9-second-slice"))), (0, True))
+        out, rc = run(work, env, "rm", "9", "--dry-run")
+        check("an issue with two worktrees is not guessed at",
+              (rc != 0, "wt-9-second-slice" in out, "would remove" in out), (True, True, False))
+        out, rc = run(work, env, "add", "91", "from-commit", "--from", old_main[:9])
+        check("--from takes a commit", (rc, git(work, "rev-parse", "feat/91-from-commit", check=False).strip()), (0, old_main))
+        out, rc = run(work, env, "add", "93", "full-commit", "--from", old_main)
+        check("--from takes a full commit the remote can also serve",
+              (rc, git(work, "rev-parse", "feat/93-full-commit", check=False).strip()), (0, old_main))
+        git(work, "remote", "set-head", "origin", "main")
+        run(os.path.join(root, "wt-7"), env, "add", "94", "from-head", "--from", "HEAD")
+        check("--from HEAD is the commit in front of the person, not the remote's",
+              git(work, "rev-parse", "feat/94-from-head", check=False), git(work, "rev-parse", "feat/7-slow-page"))
+        out, rc = run(work, env, "add", "92", "from-remote", "--from", "origin/feat/7-slow-page")
+        check("--from takes a remote branch by its full name", (rc, "feat/92-from-remote" in branches()), (0, True))
         out, rc = run(work, env, "add", "10", "x", "--from", "missing")
         check("--from an unknown branch is refused", (rc != 0, "could not fetch" in out), (True, True))
         open(os.path.join(root, "fail-setup"), "w").close()

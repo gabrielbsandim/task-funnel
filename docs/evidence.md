@@ -207,7 +207,7 @@ US$ 2.30 for a scoped one.
 ## The size of the skill
 
 After a compaction Claude Code attaches each skill again, cut at 20,000 characters. The skill
-had 24,059, so its last stages were lost in most long tasks. It is now one file under 9,000, and
+had 24,059, so its last stages were lost in most long tasks. It is now one file under 9,500, and
 `tests/test-skill-contract.py` fails above 18,500.
 
 ## Context
@@ -221,6 +221,12 @@ The end of a task is the moment to compact; the middle of one is not.
 A 163-line change once arrived with 11,902 characters of description. On one repository, 17 of 17 pull
 requests were over the budget while the budget was only written down, so a hook now refuses the
 call. The unit is characters because "one line each" does not survive a paragraph.
+
+**The proof is in the pull request.** 14 pull requests written before this rule had no proof row,
+and asked the reader to repeat checks the session had already made. With it, 4 of 4 carry a table of what was
+run and what came back: 27 rows, all read against the session's log, none false. On the two tasks
+that also ran without the rule, it cost 11% more money and 17% more time. The hidden checks passed
+with and without it, so it saves the reader work; it is not shown to catch more bugs. One run per cell.
 
 ## A second model family
 

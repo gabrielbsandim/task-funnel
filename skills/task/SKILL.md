@@ -34,7 +34,7 @@ give every agent that path. No config: `kit config init`, then `kit config check
 
 ## 1. The lane
 
-`kit version 0.25.0` (when it says stale, tell the user before anything else), `kit doctor`, a
+`kit version 0.26.0` (when it says stale, tell the user before anything else), `kit doctor`, a
 clean `git status`, and whether the issue already has a branch. Then decide by what the change can break, never by its size:
 
 | What moves | Lane |
@@ -88,13 +88,15 @@ show the slices and stop.
 kit worktree add <issue, or 0> <slug> --kind <feature|bug|refactor|chore>
 ```
 
-It branches from the base and moves the issue to in progress.
+It branches from the base and moves the issue to in progress. A slice that needs one not
+merged yet adds `--from <branch or commit>`, and its reviews `--base <the same>`.
 
 - **Risk**: first one test per criterion and per likely break, each failing for the reason
   its criterion names. Then the code that makes them pass. A pure refactor pins today's
   behaviour instead: its tests pass before and after.
 - **A committed test that has to change** is named in the report, with why.
-- **A bug** is fixed where it lives. Grep every caller of the function at fault first, fix
+- **A bug** is fixed where it lives, and its test is run red before the fix.
+  Grep every caller of the function at fault first, fix
   the shared code once, and name each caller by `file:line` in the report.
 - **A screen**, any file under `.browser.screenGlobs`: read `screen.md`, beside this file,
   before the first line, and run `kit design` after the last.
@@ -128,8 +130,12 @@ another. A fix larger than the original commit means the spec was wrong: say so 
 1. A clean `git status` and a commit ahead of the base, then `kit gate ship`, then push. A red pre-push hook is fixed at the check that failed, never
    with `--no-verify`.
 2. Write the body to a file, under `$CLAUDE_WIP` when it is set, and check it with
-   `kit pr-body <file>`: what changed and why, what to check, one table row per finding that
-   was verified and what was decided, and what was left out with who owns it. Fill the
+   `kit pr-body <file>`: what changed and why; the proof, one table row for each behaviour
+   the spec promised, with what you ran and what came back (for a bug its test red before
+   the fix and green after, for a screen the request that went out and what the person saw);
+   what to check, only what you could not prove, and why; one table row per finding that was
+   verified and what was decided; and what was left out with who owns it. A proof you did not
+   run is not a row. Fill the
    repository's template. Cut, do not relocate.
 3. Open the pull request as a draft, unless the pipeline document says otherwise.
 4. `kit board in_review --issue <issue, or 0>`, never `done`. Then, from the main checkout,

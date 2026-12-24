@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The review plan for one change: its lane, its round, and the one dispatch that reads it.
 #
-#   review-package [direct|risk] [--since <sha>] [--reset-rounds]
+#   review-package [direct|risk] [--base <commit>] [--since <sha>] [--reset-rounds]
 #   review-package --lane [file...]
 #
 # One reader gets the whole diff and the whole spec. Five lenses over five slices were
@@ -22,15 +22,16 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 # Exit 3 is a refusal: the input was understood, and the answer is no.
 refuse() { printf '%s\n' "$*" >&2; exit 3; }
 
-since="" reset=0 lane_only=0 lane=""
+since="" onto="" reset=0 lane_only=0 lane=""
 files=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --since) [ $# -ge 2 ] || die "--since needs a commit"; since="$2"; shift 2 ;;
+    --base) [ $# -ge 2 ] || die "--base needs a commit"; onto="$2"; shift 2 ;;
     --reset-rounds) reset=1; shift ;;
     --lane) lane_only=1; shift; files=("$@"); break ;;
     direct|risk) lane="$1"; shift ;;
-    *) die "usage: kit review [direct|risk] [--since <sha>] [--reset-rounds]" ;;
+    *) die "usage: kit review [direct|risk] [--base <commit>] [--since <sha>] [--reset-rounds]" ;;
   esac
 done
 
@@ -48,6 +49,8 @@ diff_args() {
   case "$spec" in "$base.."*)
     git -C "$REPO_ROOT" rev-parse --verify --quiet "refs/remotes/origin/$base" >/dev/null && spec="origin/$spec" ;;
   esac
+  # A slice stacked on another: its parent was reviewed on its own branch.
+  [ -z "$onto" ] || spec="${spec/#*..HEAD/$onto...HEAD}"
   [ -z "$since" ] || spec="${spec/#*..HEAD/$since..HEAD}"
   case "$spec" in *" -- "*) ;; *) spec="$spec -- ." ;; esac
   printf '%s %s' "$spec" "$NOISE"
@@ -74,6 +77,28 @@ risk_match() {
   done
 }
 
+# Checked before a round is claimed: a round spent on nothing still counts against the
+# cap, and a --since off this branch names a range that is not the fix.
+if [ -n "$onto" ]; then
+  # As a hash, because the range is evaluated by the shell and a branch name may hold a `;`.
+  onto_sha="$(git -C "$REPO_ROOT" rev-parse --verify --quiet "$onto^{commit}")" \
+    || refuse "--base $onto does not resolve to a commit"
+  onto="$onto_sha"
+  [ -n "$since" ] || case "$(diff_args)" in "$onto...HEAD "*) ;; *)
+    refuse "slices.all is not a range that ends in ..HEAD, so --base cannot move its start" ;;
+  esac
+fi
+if [ -n "$since" ]; then
+  since_sha="$(git -C "$REPO_ROOT" rev-parse --verify --quiet "$since^{commit}")" \
+    || refuse "--since $since does not resolve to a commit, so there is no fix range to review"
+  since="$since_sha"
+  git -C "$REPO_ROOT" merge-base --is-ancestor "$since" HEAD \
+    || refuse "--since ${since:0:8} is not an ancestor of HEAD, so ${since:0:8}..HEAD is not the fix"
+  case "$(diff_args)" in "$since..HEAD "*) ;; *)
+    refuse "slices.all is not a range that ends in ..HEAD, so --since cannot narrow it to the fix" ;;
+  esac
+fi
+
 if [ "$lane_only" -eq 1 ]; then
   if [ "${#files[@]}" -gt 0 ]; then hit="$(printf '%s\n' "${files[@]}" | risk_match)"
   else hit="$(changed_paths | risk_match)"; fi
@@ -84,17 +109,6 @@ if [ "$lane_only" -eq 1 ]; then
   exit 0
 fi
 
-# Checked before a round is claimed: a round spent on nothing still counts against the
-# cap, and a --since off this branch names a range that is not the fix.
-if [ -n "$since" ]; then
-  git -C "$REPO_ROOT" rev-parse --verify --quiet "$since^{commit}" >/dev/null \
-    || refuse "--since $since does not resolve to a commit, so there is no fix range to review"
-  git -C "$REPO_ROOT" merge-base --is-ancestor "$since" HEAD \
-    || refuse "--since ${since:0:8} is not an ancestor of HEAD, so ${since:0:8}..HEAD is not the fix"
-  case "$(diff_args)" in "$since..HEAD "*) ;; *)
-    refuse "slices.all is not a range that ends in ..HEAD, so --since cannot narrow it to the fix" ;;
-  esac
-fi
 names="$(changed_paths)"
 left_out="$( ( NOISE=""; changed_paths ) | { grep -vxF -f <(printf '%s\n' "$names") || true; } | awk 'NF && ++n <= 5 {s = s (n > 1 ? ", " : "") $0} END {if (n > 5) s = s " and " n - 5 " more"; print s}')"
 if [ -z "$names" ]; then

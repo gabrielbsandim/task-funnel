@@ -3,6 +3,7 @@
 
     python3 tests/test-review-package.py
 """
+import glob
 import json
 import os
 import re
@@ -82,7 +83,7 @@ try:
     code, out, err = plan(root)
     check("1 lock and generated files alone are refused", code == 3 and "nothing to review" in err, out + err)
     check("1 the refusal names the files that moved", "package-lock.json, src/generated/client.ts" in err, out + err)
-    for bad in ("standard", "--dispatches", "--since"):
+    for bad in ("standard", "--dispatches", "--since", "--base"):
         code, out, err = plan(root, bad)
         check(f"1 {bad} alone is a usage error", code == 1, f"{code} {out}{err}")
 
@@ -212,6 +213,25 @@ try:
     git(root, "mv", "src/money/ação.ts", "src/plain.ts")
     git(root, "commit", "-q", "-m", "move")
     check("11 a file moved out of a risk path counts", plan(root, "--lane")[1].startswith("risk"), plan(root, "--lane"))
+
+    # 13. A slice stacked on another is read without its parent, whose review it already had.
+    git(root, "switch", "-q", "-c", "feat/parent", "main")
+    parent = commit(root, "parent", files={"src/money/parent.ts": "export const p = 1\n"})
+    git(root, "switch", "-q", "-c", "feat/child")
+    commit(root, "child", files={"src/child.ts": "export const c = 1\n"})
+    code, out, err = plan(root, "--base", parent)
+    check("13 --base leaves the parent out", code == 0 and "child.ts" in diff_of(out) and "parent.ts" not in diff_of(out), out + err)
+    check("13 and its risk path does not raise the lane", "lane     direct, round 1 of 1" in out, out)
+    config(root, slices={"all": "{base}...HEAD -- src"})
+    out = plan(root, "--base", "feat/parent", "--reset-rounds")[1]
+    check("13 a range of the repository's own keeps its paths", "child.ts" in diff_of(out) and "parent.ts" not in diff_of(out), out)
+    config(root)
+    code, out, err = plan(root, "--base", "nowhere")
+    check("13 a base that does not resolve is refused", code == 3 and "does not resolve" in err, out + err)
+    git(root, "branch", "x;touch${IFS}pwned")
+    code, out, err = plan(root, "--base", "x;touch${IFS}pwned", "--reset-rounds")
+    check("13 a branch name is never run as a command", not glob.glob(os.path.join(root, "pwned*")), out + err)
+    git(root, "switch", "-q", "fix/paths")
 
     # 12. A local base left behind the remote does not bring other people's commits in.
     config(root, slices={"all": "{base}...HEAD -- src"})
