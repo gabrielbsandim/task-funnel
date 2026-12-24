@@ -7,6 +7,7 @@ The deletion cases matter most: a hook that removes a folder somebody read
 yesterday is worse than the /tmp it replaces, and one that never removes anything
 is a second junk drawer.
 """
+import importlib.util
 import json
 import os
 import shutil
@@ -120,6 +121,25 @@ try:
     out, _, _ = fire(wip, plain)
     check("outside git the folder is named after the directory", os.path.join(wip, "notes") in said(out), said(out))
     check("an empty repository folder lists no topics", "Topics already there" not in said(out), said(out))
+
+    spec = importlib.util.spec_from_file_location("wip_hook", HOOK)
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    old = os.path.join(base, "old-topic")
+    put(os.path.join(old, "f.md"), mtime_days=30)
+    cutoff = time.time() - 7 * DAY
+    check("a topic nobody finished looking at counts as in use", hook.in_use(old, cutoff, time.monotonic() - 1))
+    check("the same topic, looked at in full, does not", not hook.in_use(old, cutoff, time.monotonic() + 60))
+    bare = os.path.join(base, "bare-topic")
+    os.makedirs(bare)
+    check("a topic made just now, still empty, is in use", hook.in_use(bare, cutoff, time.monotonic() + 60))
+    os.utime(bare, (cutoff - DAY, cutoff - DAY))
+    check("an empty topic past the TTL is not", not hook.in_use(bare, cutoff, time.monotonic() + 60))
+    hook.COUNTED = 3
+    for i in range(5):
+        put(os.path.join(base, "big", "topic", f"{i}.md"))
+    check("a huge topic is counted up to the cap and says so",
+          "(3+ files" in hook.topics_text(os.path.join(base, "big"), time.time())[0])
 
     out, err, rc = fire(wip, repo, extra_env={"KIT_WIP": "off"})
     check("KIT_WIP=off is silent", rc == 0 and out == "", out + err)

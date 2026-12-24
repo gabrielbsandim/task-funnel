@@ -1,5 +1,5 @@
 ---
-description: A one-line fix on a risk path still takes the risk lane and waits for the spec
+description: A one-line fix on a risk path still takes the risk lane, with the premise checked first
 tags: [outcome, lanes]
 runs: 2
 max_turns: 30

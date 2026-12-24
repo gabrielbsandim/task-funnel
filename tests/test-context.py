@@ -224,28 +224,18 @@ try:
     out, _ = run(cfg, "--session", "haiku")
     check("11 the pause rule is always printed", "before a long pause" in out, out)
 
-    # 12. The skills quote this command and these bands. A rule in prose and a rule
-    #     in a command drift the moment nothing compares them.
-    for skill in ("skills/task/SKILL.md", "skills/ship/SKILL.md"):
-        text = open(os.path.join(ROOT, skill), encoding="utf-8").read()
-        check(f"12 {skill} names the command", "kit context" in text, "not referenced")
-        for verdict in ("HOLD", "AT THE NEXT BOUNDARY", "NOW", "LATE"):
-            check(f"12 {skill} quotes {verdict!r}", verdict in text, "verdict missing")
-        check(f"12 {skill} keeps the pause rule", "long pause" in text, "the pause rule is gone")
+    # 12. The skill passes the verdict on and quotes no band, so the command is the one
+    #     place a floor is written.
+    skill = open(os.path.join(ROOT, "skills/task/SKILL.md"), encoding="utf-8").read()
+    check("12 the task skill runs the command", "kit context" in skill, "not referenced")
+    check("12 and names the one verdict it branches on", "HOLD" in skill, "verdict missing")
     src = open(CTX, encoding="utf-8").read()
     check("12 the bands in the script are the documented four",
           all(v in src for v in ("HOLD", "AT THE NEXT BOUNDARY", "NOW", "LATE")), "a band was renamed")
-    # Since 0.10.0 the three routine bands are token counts and only LATE is still a
-    # share of the window. A floor that moves without the skills moving is the drift
-    # this check exists for, whatever unit the floor is in.
     check("12 the routine floors are 300k and 120k tokens",
-          "(300_000," in src and "(120_000," in src, "a floor moved without the skills")
+          "(300_000," in src and "(120_000," in src, "a floor moved without its comment")
     check("12 LATE is still the one percentage", "LATE_FREE_PCT = 15" in src,
           "the automatic compaction fires against the window, not against a token count")
-    for skill in ("skills/task/SKILL.md",):
-        text = open(os.path.join(ROOT, skill), encoding="utf-8").read()
-        check(f"12 {skill} quotes the token floors", "120k" in text and "300k" in text,
-              "the skill still describes the old percentage bands")
 
     # 13. Usage from before the last compaction describes a prefix that is gone.
     #     Measured 2026-10-21: the nudge fired on the first prompt after /compact,

@@ -14,7 +14,10 @@ calls pay zero extra import time.
 import io
 import json
 import os
+import re
 import sys
+
+KIT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "kit")
 
 AGY_KEYS = (
     "toolCall",
@@ -140,8 +143,15 @@ def normalize_payload(payload: dict, event_hint: str = "") -> dict:
     }
 
 
+def with_kit_path(text: str) -> str:
+    """Antigravity's shell has no `kit` on PATH, so a message that names it says where it is."""
+    if not re.search(r"\bkit [a-z]", text):
+        return text
+    return f"{text}\nIn this shell `kit` is {KIT}"
+
+
 def emit(event: str, code: int, reason: str) -> int:
-    text = reason.strip()
+    text = with_kit_path(reason.strip())
     if event == "PreToolUse":
         out = {"decision": "allow"} if code == 0 else {"decision": "deny", "reason": text}
         sys.stdout.write(json.dumps(out) + "\n")

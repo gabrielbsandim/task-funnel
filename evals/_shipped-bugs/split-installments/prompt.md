@@ -1,0 +1,1 @@
+Create src/installments.js with `splitInstallments(cents, count, firstDue)`. It splits an amount into monthly installments and returns an array of `{ cents, due }`. `firstDue` and `due` are text like "2026-03-10".

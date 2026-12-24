@@ -1,0 +1,21 @@
+{
+  "base": "trunk",
+  "docs": { "entry": "README.md", "pipeline": "README.md" },
+  "worktree": { "path": "../site-{issue}", "setup": [], "skipSetupWhenDocOnly": true },
+  "gates": {
+    "lint": { "cmd": "npm run lint" },
+    "test": { "cmd": "npm test" }
+  },
+  "stages": {
+    "implement_first_pass": ["lint", "test"],
+    "implement_fix_round": ["lint", "test"],
+    "tests": ["test"],
+    "ship": ["lint", "test"]
+  },
+  "lanes": {
+    "direct": { "maxRounds": 1 },
+    "risk": { "maxRounds": 2 }
+  },
+  "risk": { "paths": ["src/money.js", "src/measurements.js", "src/payments.js", "src/invoices.js", "src/webhook.js"] },
+  "ledger": false
+}

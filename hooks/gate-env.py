@@ -18,10 +18,16 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from shell_text import executed  # noqa: E402
+from shell_text import executed, program  # noqa: E402
 
 ASSIGN = re.compile(r"^\s*((?:[A-Z_][A-Z0-9_]*=\S+\s+)+)(.*)$")
-RUNNERS = {"npx", "pnpm", "yarn", "bunx", "exec", "--no-install", "--yes", "-y", "dlx"}
+RUNNERS = {"npx", "bunx"}
+MANAGERS = {"npm", "pnpm", "yarn", "bun"}
+INTERPRETERS = {"node", "python", "python3", "bash", "sh", "ruby"}
+# Flags of a package manager that take a value, so the value is not read as the script.
+VALUED = {"--filter", "-F", "-C", "--dir", "--prefix", "--workspace", "--cwd"}
+RUN = {"run", "run-script"}
+EXEC = {"exec", "dlx", "x"}
 
 
 def checkouts(cwd: str) -> list:
@@ -52,15 +58,48 @@ def gates(cwd: str) -> dict:
     return {}
 
 
+def past_flags(words: list) -> list:
+    while words and words[0].startswith("-"):
+        words = words[2:] if words[0] in VALUED else words[1:]
+    return words
+
+
+def identity(words: list):
+    """(kind, name) of what a command runs, or None. kind is "script" for a package
+    script, "bin" for a program, and "either" where the manager accepts both."""
+    if not words:
+        return None
+    name, rest = os.path.basename(words[0]), past_flags(words[1:])
+    if name in RUNNERS:
+        return ("bin", os.path.basename(rest[0])) if rest else None
+    if name in INTERPRETERS:
+        return ("bin", os.path.basename(rest[0])) if rest else None
+    if name not in MANAGERS:
+        return "bin", name
+    if not rest:
+        return None
+    verb, after = rest[0], past_flags(rest[1:])
+    if verb in RUN:
+        return ("script", after[0]) if after else None
+    if verb in EXEC:
+        return ("bin", os.path.basename(after[0])) if after else None
+    if verb in ("test", "t"):
+        return "script", "test"
+    return None if name == "npm" else ("either", verb)
+
+
+def same(one, other) -> bool:
+    return bool(one and other) and one[1] == other[1] and (one[0] == other[0] or "either" in (one[0], other[0]))
+
+
 def constrained(gate_cmd: str):
-    """(the assignments, the tool they are for), or None."""
+    """(the assignments, what they are for), or None."""
     match = ASSIGN.match(gate_cmd or "")
     if not match:
         return None
-    words = [w for w in match.group(2).split() if w not in RUNNERS]
-    if not words:
-        return None
-    return match.group(1).split(), os.path.basename(words[0])
+    first = executed(match.group(2)).split("\n")[0]
+    tool = identity(program(first))
+    return (match.group(1).split(), tool) if tool else None
 
 
 def check(payload: dict) -> int:
@@ -72,10 +111,11 @@ def check(payload: dict) -> int:
         found = constrained((gate or {}).get("cmd"))
         if not found:
             continue
-        assigns, tool = found
-        runs_tool = re.search(r"(?:^|[\s;&|(/])" + re.escape(tool) + r"(?:\s|$)", run)
-        if not runs_tool or all(a in run for a in assigns):
+        assigns, wanted = found
+        ran = any(same(wanted, identity(program(segment))) for segment in run.split("\n"))
+        if not ran or all(a in run for a in assigns):
             continue
+        tool = wanted[1]
         sys.stderr.write(
             f"Blocked: this repository's `{name}` gate runs {tool} with {' '.join(assigns)},\n"
             f"and without it {tool} fails here for reasons that are not the change. Run the\n"

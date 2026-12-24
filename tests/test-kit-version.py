@@ -75,6 +75,16 @@ def main():
         cfg = os.path.join(root, "cfgdir")
         running = plugin_copy(os.path.join(root, "running"), "0.3.0")
 
+        # An alias naming a Bedrock id serves an older model off Bedrock, with nothing said.
+        for label, extra, warned in (
+            ("off Bedrock", {"ANTHROPIC_DEFAULT_SONNET_MODEL": "us.anthropic.claude-sonnet-5-6"}, True),
+            ("on Bedrock", {"ANTHROPIC_DEFAULT_SONNET_MODEL": "us.anthropic.claude-sonnet-5-6", "CLAUDE_CODE_USE_BEDROCK": "1"}, False),
+            ("a plain id", {"ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-6"}, False),
+        ):
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE"))}
+            doctor = subprocess.run([running, "doctor"], capture_output=True, text=True, cwd=root, env={**env, **extra})
+            check("doctor on a Bedrock alias, %s" % label, "only resolves on Bedrock" in doctor.stdout, warned)
+
         # Nothing installed: a clone is a legitimate place to run from, so this must
         # not fail. It failing is how a version check gets removed.
         out, rc = run(running, cfg)

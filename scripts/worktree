@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Worktree lifecycle, including the teardown that never happens on its own.
 #
-#   worktree add <issue> <slug> [--kind feature|bug|refactor|chore] [--doc-only]
+#   worktree add <issue> <slug> [--kind feature|bug|refactor|chore] [--from branch] [--doc-only]
 #   worktree rm [<path-or-issue>] [--dry-run] [--force]
 #   worktree gc [--yes]        remove only the ones provably finished
 #   worktree list              with disk size and why each one is still here
@@ -56,9 +56,10 @@ state_of() {
     # created seconds ago looks like, and it is indistinguishable from one that was
     # abandoned before the first commit. `gc` runs at ship now, so guessing here
     # would delete the worktree another session is still setting up. A head that is
-    # merely an ancestor is different: it carries an older base, so nobody is
-    # starting from it.
-    if [ "$(git -C "$path" rev-parse HEAD)" = "$(git -C "$path" rev-parse "origin/$BASE" 2>/dev/null)" ]; then
+    # behind the tip and never moved since its branch was created is the same thing
+    # after somebody else merged: the reflog then holds the creation entry alone.
+    if [ "$(git -C "$path" rev-parse HEAD)" = "$(git -C "$path" rev-parse "origin/$BASE" 2>/dev/null)" ] \
+      || [ "$(git -C "$path" reflog show "$branch" 2>/dev/null | grep -c .)" = 1 ]; then
       printf 'KEEP nothing of its own yet, so it cannot be told apart from a worktree just created'
       return
     fi
@@ -116,17 +117,20 @@ cmd="${1:-list}"; shift || true
 case "$cmd" in
   add)
     issue="${1:-}"; slug="${2:-}"
-    [ -n "$issue" ] && [ -n "$slug" ] || die "usage: worktree add <issue> <slug> [--kind feature] [--doc-only]"
+    [ -n "$issue" ] && [ -n "$slug" ] || die "usage: worktree add <issue> <slug> [--kind feature] [--from branch] [--doc-only]"
     shift 2
-    kind=feature doc_only=0
+    kind=feature doc_only=0 from="$BASE"
     while [ $# -gt 0 ]; do
       case "$1" in
         --kind) kind="$2"; shift 2 ;;
+        --from) from="$2"; shift 2 ;;
         --doc-only) doc_only=1; shift ;;
         *) die "unknown flag: $1" ;;
       esac
     done
     prefix="$("$CFG" get ".branch.prefix.$kind")"
+    # `--kind fix` where the prefix is `fix` and the kind is `bug`: same thing meant.
+    [ -n "$prefix" ] || prefix="$("$CFG" get ".branch.prefix[]?" | grep -xF -- "$kind" || true)"
     [ -n "$prefix" ] || die "no branch prefix for kind \"$kind\""
     # FUNNEL_ISSUE and FUNNEL_SLUG have to be exported for BOTH reads. funnel-config
     # resolves {issue} and {slug} from those variables, so reading the pattern without
@@ -139,11 +143,29 @@ case "$cmd" in
       *"/-"*|*"-"|"") die "branch name came out empty around the issue or slug: $branch" ;;
     esac
     path="$(FUNNEL_ISSUE="$issue" FUNNEL_SLUG="$slug" "$CFG" get .worktree.path)"
+    # Two tasks without an issue would otherwise share one directory.
+    case "$issue:$path" in 0:*"$slug"*) ;; 0:*) path="$path-$slug" ;; esac
     case "$path" in /*) abs="$path" ;; *) abs="$(main_root)/$path" ;; esac
 
     [ -e "$abs" ] && die "$abs already exists; worktree list says what is in it"
-    git -C "$REPO_ROOT" fetch --quiet origin "$BASE"
-    git -C "$REPO_ROOT" worktree add -b "$branch" "$abs" "origin/$BASE"
+    start="origin/$from"
+    if ! git -C "$REPO_ROOT" fetch --quiet origin "$from"; then
+      # A stack starts on a branch nobody pushed yet; the base is never taken stale.
+      [ "$from" != "$BASE" ] && git -C "$REPO_ROOT" show-ref --verify --quiet "refs/heads/$from" \
+        || die "could not fetch \"$from\" from origin"
+      start="$from"
+    fi
+    if [ "$from" != "$BASE" ] && git -C "$REPO_ROOT" merge-base --is-ancestor "$start" "refs/heads/$from" 2>/dev/null; then
+      start="$from"
+    fi
+    had_branch=0
+    git -C "$REPO_ROOT" show-ref --verify --quiet "refs/heads/$branch" && had_branch=1
+    # --no-track, because tracking writes .git/config, which a sandbox makes read-only:
+    # the add then stopped half way and left a branch that failed the retry.
+    if ! git -C "$REPO_ROOT" worktree add --no-track -b "$branch" "$abs" "$start"; then
+      [ "$had_branch" = 1 ] || git -C "$REPO_ROOT" branch -D "$branch" >/dev/null 2>&1 || true
+      die "worktree not created"
+    fi
     printf 'worktree %s\nbranch   %s\n' "$abs" "$branch"
 
     if [ "$doc_only" = 1 ] && [ "$("$CFG" get .worktree.skipSetupWhenDocOnly)" = true ]; then
@@ -152,9 +174,17 @@ case "$cmd" in
       while IFS= read -r step; do
         [ -z "$step" ] && continue
         printf 'setup    %s\n' "$step"
-        ( cd "$abs" && eval "$step" ) || { git -C "$REPO_ROOT" worktree remove --force "$abs"; die "setup failed, worktree removed"; }
+        ( cd "$abs" && eval "$step" ) || {
+          git -C "$REPO_ROOT" worktree remove --force "$abs"
+          git -C "$REPO_ROOT" branch -D "$branch" >/dev/null 2>&1 || true
+          die "setup failed, worktree and branch removed"
+        }
       done < <("$CFG" get '.worktree.setup[]?')
     fi
+    # After the setup, so a failed one leaves no card in progress. A tracker that does not
+    # answer is not a reason to lose a worktree that works.
+    [ "$issue" = 0 ] || "$BIN_DIR/board-move" in_progress --issue "$issue" \
+      || printf 'board    not moved: run kit board in_progress --issue %s\n' "$issue" >&2
     ;;
 
   rm)
@@ -203,6 +233,8 @@ case "$cmd" in
     for a in "$@"; do
       case "$a" in --yes) yes=1 ;; --fast) FAST=1 ;; esac
     done
+    # It may be started in a worktree it is about to remove.
+    REPO_ROOT="$(main_root)"; cd "$REPO_ROOT"
     total=0 removed=0
     while IFS= read -r rec; do
       path="${rec%% *}"; branch="${rec##* }"
@@ -212,12 +244,12 @@ case "$cmd" in
       size="$(size_of "$path")"
       case "$state" in
         FINISHED*)
+          verb='would rm'
           if [ $yes -eq 1 ]; then
-            git -C "$(main_root)" worktree remove --force "$path" && removed=$((removed + 1))
-            printf 'removed  %-40s %6s  %s\n' "$(basename "$path")" "$size" "$state"
-          else
-            printf 'would rm %-40s %6s  %s\n' "$(basename "$path")" "$size" "$state"
+            verb='failed  '
+            git -C "$REPO_ROOT" worktree remove --force "$path" && { verb='removed '; removed=$((removed + 1)); }
           fi
+          printf '%s %-40s %6s  %s\n' "$verb" "$(basename "$path")" "$size" "$state"
           ;;
         *) printf 'keep     %-40s %6s  %s\n' "$(basename "$path")" "$size" "$state" ;;
       esac

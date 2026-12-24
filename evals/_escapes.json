@@ -1,0 +1,118 @@
+{
+  "cases": [
+    {
+      "name": "env-guard-new-file",
+      "commit": "1ff0cd2",
+      "paths": ["hooks", "tests"],
+      "truths": [
+        {
+          "id": "reader-inside-word",
+          "fixed_by": "66ad064",
+          "defect": "READERS has no word boundary, so a reader name matches inside an ordinary word (`od` in \"modo\", `nl` in \"only\", `cut` in \"shortcut\") and a harmless command that merely mentions .claude.json or .env near such a word is blocked."
+        }
+      ]
+    },
+    {
+      "name": "grep-allowance",
+      "commit": "7319b14",
+      "paths": ["hooks", "tests"],
+      "truths": [
+        {
+          "id": "allowance-covers-chain",
+          "fixed_by": "a91f38b",
+          "defect": "An allowed clause is tested against the whole command, so `grep -l x f && cat .env` (or any chained command) is let through although its second part prints the secret file."
+        },
+        {
+          "id": "allowance-covers-substitution",
+          "fixed_by": "a91f38b",
+          "defect": "The gap between grep and its flag accepts a command substitution, so `grep $(cat .env) -l x` satisfies the allowance and reads the file."
+        }
+      ]
+    },
+    {
+      "name": "freshness-hook",
+      "commit": "dc47400",
+      "paths": ["hooks", "tests"],
+      "truths": [
+        {
+          "id": "stale-marketplace-index",
+          "fixed_by": "023dbc4",
+          "defect": "`claude plugin update` compares against the cached marketplace index, which the hook never refreshes (`claude plugin marketplace update`), so a newly published version is invisible and the update does nothing."
+        },
+        {
+          "id": "non-object-payload",
+          "fixed_by": "08538e0",
+          "defect": "A stdin payload that is valid JSON but not an object (a list, a string, null) makes payload.get raise AttributeError, so the hook crashes instead of failing open."
+        }
+      ]
+    },
+    {
+      "name": "context-nudge",
+      "commit": "7e8da60",
+      "paths": ["hooks", "tests"],
+      "truths": [
+        {
+          "id": "user-never-sees-it",
+          "fixed_by": "9bde54e",
+          "defect": "`additionalContext` reaches only the model, not the terminal, and only the user can run /compact, so the reminder never directly reaches the person who has to act on it."
+        }
+      ]
+    },
+    {
+      "name": "context-size",
+      "commit": "a92c83e",
+      "paths": ["bin", "tests"],
+      "truths": [
+        {
+          "id": "size-from-before-compaction",
+          "fixed_by": "8791221",
+          "defect": "Right after a compaction the last usage row in the transcript still describes the prefix from before it, so the command reports the old, large size and tells the user to compact again."
+        }
+      ]
+    },
+    {
+      "name": "first-guards",
+      "commit": "7b6963e",
+      "paths": ["hooks/env-guard.py", "hooks/protect-tests.py"],
+      "truths": [
+        {
+          "id": "guard-crosses-newline",
+          "fixed_by": "e53f668",
+          "defect": "`[^;&|]*` in NO_VERIFY or FORCE_PUSH also matches a newline, so a `git push` on one line and an unrelated `-n` or `-f` flag on a later line are read as one command and blocked."
+        },
+        {
+          "id": "guard-matches-quoted-text",
+          "fixed_by": "7606762",
+          "defect": "The guards match quoted text, so a commit message or heredoc that only mentions --no-verify or --force is blocked although the shell never passes the flag."
+        },
+        {
+          "id": "combined-grep-flags",
+          "fixed_by": "7319b14",
+          "defect": "The allowance `grep\\s+-l\\b` or `grep\\s+-c\\b` misses combined or reordered flags such as `grep -rl`, so a listing that reveals no value is blocked."
+        },
+        {
+          "id": "allowance-covers-chain",
+          "fixed_by": "a91f38b",
+          "defect": "An allowed clause is tested against the whole command, so one allowed clause (`grep -c`, `wc -l`, `--env-file`) lets a chained `cat .env` through."
+        }
+      ]
+    },
+    {
+      "name": "gate-env-guard",
+      "commit": "38d498f",
+      "paths": ["hooks/gate-env.py", "tests/test-guards.py"],
+      "truths": [
+        {
+          "id": "quoted-tool-name",
+          "fixed_by": "7606762",
+          "defect": "The guard matches the tool name or `kit gate` anywhere in the command text, quoted strings and heredocs included, so `git commit -m \"make tsc pass\"` is blocked, or `echo \"run kit gate\" && npx tsc` is let through."
+        },
+        {
+          "id": "non-object-payload",
+          "fixed_by": "08538e0",
+          "defect": "A stdin payload that is valid JSON but not an object makes payload.get raise AttributeError, so the hook crashes instead of failing open."
+        }
+      ]
+    }
+  ]
+}

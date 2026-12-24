@@ -17,9 +17,35 @@ to a shell, and `$(...)` or backticks inside double quotes. Segments are joined 
 newlines, so a guard's `[^;&|\\n]*` still stops at the segment's end.
 """
 import os
+import re
 
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 SEPARATORS = ";&|\n()"
+KEYWORDS = {"if", "then", "elif", "else", "do", "while", "until", "!", "{", "time"}
+# Programs that run the rest of their line, with the flags of theirs that take a value.
+WRAPPERS = {"env": {"-C", "-u", "-S", "--chdir", "--unset"}, "timeout": {"-s", "-k", "--signal", "--kill-after"},
+            "nice": {"-n"}, "nohup": set(), "command": set(), "exec": set(), "sudo": {"-u"}, "stdbuf": set()}
+ASSIGNMENT = re.compile(r"^\w+=")
+DURATION = re.compile(r"^[\d.]+[smhd]?$")
+
+
+def program(segment: str) -> list:
+    """The words of one segment from the program it runs, past keywords, assignments
+    and wrappers. `command -v x` and `command -V x` run nothing."""
+    words = segment.split()
+    while words:
+        name = os.path.basename(words[0])
+        if words[0] in KEYWORDS or ASSIGNMENT.match(words[0]):
+            words = words[1:]
+            continue
+        if name not in WRAPPERS:
+            return words
+        if name == "command" and words[1:2] and words[1] in ("-v", "-V"):
+            return []
+        valued, words = WRAPPERS[name], words[1:]
+        while words and (words[0].startswith("-") or name == "timeout" and DURATION.match(words[0])):
+            words = words[2:] if words[0] in valued else words[1:]
+    return []
 
 
 def executed(cmd: str) -> str:

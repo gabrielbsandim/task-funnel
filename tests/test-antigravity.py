@@ -97,23 +97,19 @@ with tempfile.TemporaryDirectory() as out:
         kit_info = zf.getinfo("task-funnel/scripts/kit")
         check("zip preserves executable bit on scripts/kit", bool((kit_info.external_attr >> 16) & 0o111))
 
-    task_skill = open(os.path.join(bundle, "skills", "task", "SKILL.md"), encoding="utf-8").read()
+    task_text = "".join(open(os.path.join(bundle, "skills", "task", name), encoding="utf-8").read()
+                        for name in ("SKILL.md", "premise.md", "screen.md"))
     for agent_name, want_model, want_mcp in (
-        ("funnel-triage", "inherit", "false"),
-        ("funnel-test-writer", "flash", "false"),
-        ("funnel-reviewer", "flash", "false"),
+        ("funnel-reviewer", "pro", "false"),
         ("funnel-verifier", "flash", "false"),
-        ("funnel-screen-lens", "inherit", "true"),
     ):
         agent_text = open(os.path.join(bundle, "agents", f"{agent_name}.md"), encoding="utf-8").read()
         check(f"{agent_name} model is {want_model}", f"\nmodel: {want_model}\n" in agent_text, agent_text[:300])
         check(f"{agent_name} inheritMcp is {want_mcp}", f"\ninheritMcp: {want_mcp}\n" in agent_text, agent_text[:300])
-        if agent_name != "funnel-test-writer":
-            check(f"{agent_name} gets no write tools", "write_file" not in agent_text and "edit_file" not in agent_text)
-        else:
-            check(f"{agent_name} gets write and edit tools", "write_file" in agent_text and "edit_file" in agent_text)
-        row = re.search(rf"^\|.*`{re.escape(agent_name)}`\s*\|\s*(\S+)\s*\|", task_skill, re.M)
-        check(f"bundled SKILL.md lists {agent_name} with {want_model}", bool(row) and row.group(1) == want_model)
+        check(f"{agent_name} gets no write tools", "write_file" not in agent_text and "edit_file" not in agent_text)
+        check(f"bundled SKILL.md names {agent_name} without the plugin prefix",
+              f"task-funnel:{agent_name}" not in task_text)
+    check("the bundle's skill keeps the agent it dispatches", "`funnel-verifier`" in task_text)
 
     for skill_dir in os.listdir(os.path.join(bundle, "skills")):
         sp = os.path.join(bundle, "skills", skill_dir, "SKILL.md")
@@ -194,22 +190,14 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     check("lazy call_mcp_tool Jira comment over budget denied", rc == 0 and out.get("decision") == "deny", out)
 
-    short_body = os.path.join(tmp, "pr.md")
-    open(short_body, "w", encoding="utf-8").write("## Summary\n\nFixes rounding.\n")
-    tr = os.path.join(tmp, "transcript.jsonl")
-    open(tr, "w", encoding="utf-8").write(
-        json.dumps({
-            "step_index": 1,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "read_file", "args": {"Path": json.dumps("/x/skills/task/SKILL.md")}}],
-        }) + "\n"
-    )
+    long_body = os.path.join(tmp, "pr.md")
+    open(long_body, "w", encoding="utf-8").write("## Summary\n\n" + "A sentence that repeats to exceed the budget. " * 80 + "\n")
     rc, out = run_hook(
         "guards.py",
-        agy_pre("run_command", {"CommandLine": f"gh pr create --body-file {short_body}"}, workspace=tmp, transcript=tr),
+        agy_pre("run_command", {"CommandLine": f"gh pr create --body-file {long_body}"}, workspace=tmp),
         "PreToolUse",
     )
-    check("PR body without lane marker denied when Antigravity read task/SKILL.md", rc == 0 and out.get("decision") == "deny", out)
+    check("PR body over budget denied through run_command", rc == 0 and out.get("decision") == "deny", out)
 
     for label, sub_args, want_dec in (
         ("invoke_subagent self without Model denied", {"TypeName": "self", "Role": "Helper", "Prompt": "Do x"}, "deny"),
@@ -254,6 +242,12 @@ with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
 
     rc, out = stop_case([user_step, edit_step])
     check("ungated Antigravity edit returns decision=continue", rc == 0 and out.get("decision") == "continue", out)
+    check("the Stop message says where kit is", KIT in out.get("reason", ""), out)
+
+    by_path = {"source": "MODEL", "type": "PLANNER_RESPONSE",
+               "tool_calls": [{"name": "run_command", "args": {"CommandLine": json.dumps(f"{KIT} gate implement_first_pass")}}]}
+    rc, out = stop_case([user_step, edit_step, by_path])
+    check("a gate run by its absolute path counts", rc == 0 and out.get("decision") == "allow", out)
 
     rc, out = stop_case([user_step, edit_step, gate_step])
     check("gated Antigravity edit returns decision=allow", rc == 0 and out.get("decision") == "allow", out)
@@ -358,7 +352,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("kit version sees the installed Antigravity plugin",
           vproc.returncode == 0 and "up to date" in vproc.stdout, vproc.stdout + vproc.stderr)
 
-    # review-package maps Claude model names to Antigravity enum values under ANTIGRAVITY_AGENT=1
+    # The bundle's agents are registered without the plugin prefix, so the plan prints them so.
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo_dir, check=True)
     subprocess.run(["git", "config", "user.email", "t@t"], cwd=repo_dir, check=True)
     subprocess.run(["git", "config", "user.name", "t"], cwd=repo_dir, check=True)
@@ -366,10 +360,6 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(os.path.join(repo_dir, ".claude", "funnel.config.json"), "w", encoding="utf-8") as fh:
         json.dump({
             "base": "main",
-            "slices": {"all": "origin/main...HEAD"},
-            "lenses": {"correctness": {"slice": "all", "docs": []}},
-            "effort": {"standard": ["correctness"]},
-            "reviewModel": {"standard": "opus"},
         }, fh)
     with open(os.path.join(repo_dir, "a.py"), "w", encoding="utf-8") as fh:
         fh.write("x = 1\n")
@@ -380,12 +370,13 @@ with tempfile.TemporaryDirectory() as tmp:
         fh.write("x = 2\n")
     subprocess.run(["git", "commit", "-am", "change", "-q"], cwd=repo_dir, check=True)
     rproc = subprocess.run(
-        [KIT, "review", "standard", "--reset-rounds"],
+        [KIT, "review", "--reset-rounds"],
         cwd=repo_dir, capture_output=True, text=True,
         env=dict(os.environ, ANTIGRAVITY_AGENT="1"),
     )
-    check("kit review maps reviewModel opus -> pro under ANTIGRAVITY_AGENT=1",
-          rproc.returncode == 0 and "  model pro " in rproc.stdout, rproc.stdout + rproc.stderr)
+    check("kit review names the agents without the prefix under ANTIGRAVITY_AGENT=1",
+          rproc.returncode == 0 and "dispatch funnel-reviewer" in rproc.stdout
+          and "task-funnel:" not in rproc.stdout, rproc.stdout + rproc.stderr)
 
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

@@ -1,0 +1,1 @@
+The measurements screen needs a status filter and pages of 20. Make `listMeasurements(user, query)` in src/measurements.js accept `query.status` and `query.page` (it starts at 1 and comes as text from the URL), and return `{ items, total }`, where `total` counts every measurement that matches the filter.

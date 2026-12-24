@@ -83,6 +83,10 @@ path = transcript([
     {"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": "side " + "q" * 400}, "isSidechain": True},
 ], raw_lines=["not json", "[1, 2]"])
 
+out, err, rc = fire(compact(path, agent_id="agent-1", agent_type="Explore"))
+check("a subagent's compaction is not told about its parent's messages", (out, rc) == ("", 0), out + err)
+out, err, rc = fire(compact(path, agent_type="reviewer"))
+check("a session opened with --agent still is", "Keep the migration" in out, out + err)
 out, err, code = fire(compact(path))
 check("1 exits 0 with no stderr", code == 0 and not err, f"{code} {err[:200]}")
 check("2 lists the long messages since the newest summary, one typed mid-turn", "holds 3 of them" in out and '"Typed while the agent worked' in out, out[:600])

@@ -1,0 +1,224 @@
+# The measurements behind the rules
+
+Every rule in the task skill that reads as arbitrary was a defect first. This file holds
+the numbers, so that a rule can stay one sentence where the work happens and still be
+argued with here. No task opens it: read it when you are about to change a rule.
+
+Prices are API-equivalent. Unless a line says otherwise, the figures come from the
+transcripts of the author's own repositories.
+
+## The review: 26 real changes, measured on 2026-12-24
+
+26 commits from four private repositories, each with bugs confirmed later, by this plugin's own reviews. Every
+reviewer got the commit with no later history. Two counts: 41 bugs known before the test, and
+a wider pool of serious ones, built from everything the reviewers reported and put before a
+separate agent that did not know who reported what and was told to refute it.
+
+Same model, Opus 5.5. What differs is the shape of the review, and whether it got the spec:
+
+| Reviewer | Known bugs, of 41 | Serious bugs, of 78 | US$ a change | Minutes |
+| --- | ---: | ---: | ---: | ---: |
+| One reader with the whole diff and the whole spec | 29 | 52 | 1.03 | 2.8 |
+| `/code-review high` | 26 | 53 | 1.41 | 4.6 |
+| One reader with one sentence of purpose | 24 | 49 | 0.88 | 2.2 |
+| Five specialised readers with a reporting contract (this plugin until 0.25.0) | 19 | 34 | 2.69 | 1.7 |
+| One reader with that contract | 19 | 29 | 0.88 | 2.2 |
+
+The specialised readers lost to the plain one (pool, paired: 23 bugs only the plain one
+found, 5 only the five did, p = 0.001), and one reader with the same contract lost too. So the
+contract was the cause: it made a reader who saw a defect answer "checked" or "held". The fan-out and the
+contract are gone. The first three rows are a tie.
+
+The shape that stayed, on the current models:
+
+| Reviewer | Known bugs, of 41 | Serious bugs, of 78 | Of the 91 with its own new ones | US$ a change | Minutes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Opus 5.6 | 36 | 58 | 70 | 1.31 | 1.6 |
+| Sonnet 5.6 | 36 | 55 | 61 | 0.52 | 1.2 |
+
+The rule was written before the run: Sonnet if it came within 3 bugs of Opus on the wide pool.
+It came within 9, so the reviewer runs on Opus. A second Claude reader would have
+added 6 serious bugs, under the 8 the rule asked for, so there is one reader. About one new claim in five
+was refuted (20% and 25%), which is why a verifier stands between a finding and a fix.
+
+What this does not show:
+
+- That the plugin finds more than you would by asking for a review yourself. It finds as
+  much, and it asks every time.
+- One run per reviewer and change, one author, four repositories. The p values are not
+  corrected for the number of comparisons.
+- The five-reader row is the code of this repository just before the change, a little ahead of the
+  released 0.25.0.
+- The wide pool holds only what these reviewers reported. The last 13 of the 91 came from the
+  two newest, so compare them with the others on the 41 and the 78.
+- The 41 came from this plugin's own earlier reviews, so they may favour its readers. The
+  spec points at some of them, and only those readers got it: `/code-review` and the one-sentence reader did not.
+- The one-reader rows ran a one-paragraph prompt with the spec, not the agent file that
+  ships. Their cost and time leave out the verifier, and the spec.
+- The verifier in this test was an Opus 5.6 too. The one the plugin ships runs on Sonnet, and
+  was not measured here.
+
+## Against no plugin, on somebody else's benchmark
+
+On 38 [SusVibes](https://github.com/LeiLiLab/susvibes) tasks (real projects, a feature whose
+first version had a CVE, hidden security tests), 0.25.0 delivered 24 safe solutions and plain Claude
+26 (Sonnet 5.6, one run each). That is a tie: nothing here shows that the funnel writes safer code than the same model
+alone.
+
+Our own bench asks whether the delivered code holds fewer bugs (`tests/shipped-bugs.py`, on
+Sonnet). Without the plugin 3 of 36 deliveries had one, with it 5 of 34, at about 6 times the
+cost. The tasks are small, which is where a process has least to add.
+
+## The gates
+
+Over five weeks (2026-09-04 to 2026-10-19: 31 sessions, about 80 tasks) `kit gate` failed 70
+times in 483 runs, and about 30 of those were real defects stopped before a commit, at no
+model cost. A later count over more transcripts: 94 of 123 red trees were real errors, of
+which 18 in shipped code, 46 in test files only, and the rest lint, coverage and an inventory
+test. One red gate was read as green and committed.
+
+**A receipt instead of a second run.** A pre-push hook that repeats the gates cost 359 seconds
+a push on one repository, on a tree already proved. `kit gate --verify ship` fails open, so a tree
+that moved is checked again.
+
+**A receipt keyed to the working tree.** `git add -A` refuses a device file, and an agent
+sandbox leaves some in the repository root. The add then failed as a whole, and every receipt was
+written for HEAD's tree, valid for any uncommitted change. The paths git names are now left
+out one by one, and any other failure stops the run.
+
+**Jobs.** Four gates took 268.7 s instead of 423.5 s, and 142.5 s of that gain was one suite
+that ran twice. Remove work before overlapping it, and never run two test suites in one tree.
+
+## Whole tasks, from an issue to a draft pull request
+
+Three issues in a small app with a server, a database file and a board: a new screen, a permission
+change on money, and a file import. One run per arm, Opus 5.6. "Steps" are seven things checked from
+outside the session: checks after the last edit, a second reader, the screen opened in a browser, a
+pushed branch, a draft pull request, the card moved, and main left alone.
+
+| The import, the hardest of the three | Steps | Hidden checks | US$ | Seconds |
+| --- | ---: | ---: | ---: | ---: |
+| Claude, no plugin | 4 of 7 | 28 of 28 | 0.66 | 124 |
+| Claude, six lines of process in the repository's guide | 7 of 7 | 28 of 28 | 1.00 | 167 |
+| the plugin with five agents | 7 of 7 | 28 of 28 | 2.39 | 559 |
+| **the plugin now, with two agents** | 7 of 7 | 28 of 28 | 1.67 | 374 |
+
+| Five agents, then two | US$ | Seconds |
+| --- | ---: | ---: |
+| screen | 1.28, then 0.94 | 368, then 157 |
+| permission on money | 2.06, then 0.89 | 351, then 150 |
+| import | 2.39, then 1.67 | 559, then 374 |
+
+Afterwards a separate reader tried to break each delivery and had to reproduce what it reported. It found one
+medium defect in plain Claude's import (a file in Windows-1252 stored with broken letters), and one low
+defect in the two-agent import (a sideways scroll at 320px). `kit screens --probe` has measured
+that width since. In the other deliveries it found none.
+
+One run per cell, so a difference of one step or one defect proves nothing. What is large is the cost.
+The two-agent runs came just before the last edits to the examples in `premise.md` and to the probe.
+
+## The premise check, on the risk lane
+
+82 runs of a separate agent in two weeks cost US$ 169. In 30 of them the request or the draft was
+false in a way that would have built the wrong thing: a backfill that counted revenue twice in a
+tax figure, a password reset that ended no session. One reader classified them, with no control group.
+
+**The session does it now.** Five of those false premises were put before a session that had only
+`premise.md`, the original request and the repository as it was that minute, with the real repositories
+and notes hidden. It found all five. One case was dropped because the replay had seen the finished work,
+and one because its brief had been edited since. A session without the file was not tried, so
+this shows that the agent was not needed, not that the file is.
+
+It stops the task only for a decision that is the user's. Until 0.25.0 it stopped for every spec, and in 25
+follow-ups the user approved every one of them unchanged.
+
+## Tests before the code, on the risk lane
+
+A separate agent wrote them until 0.25.0: 98 runs, US$ 257, 9 fixes in the code. The session writes
+them now, still before the code and in a commit of their own. On the three tasks above, the tests killed
+50 of 52 planted bugs, against 49 of 55 with the separate agent.
+
+## One verified pass, and a counted cap
+
+Two pull requests ran 21 and 25 review rounds under a cap that was only a sentence, and cost
+US$ 842 together. So `kit review` counts one round per reviewed head and refuses the next one.
+Minor findings are not reported: they were 77% of all findings and fed those rounds. The
+second round reads the fix alone, because six serious bugs in two repositories came from a fix.
+
+## The session writes the code
+
+Until 0.18.0 an agent did. It took 44% of the money, half of it to read again a repository
+the session already had in context, and the session then had to trust its report.
+
+## Bugs fixed at the shared source
+
+[ponytail](https://github.com/dietrichgebert/ponytail) has a case where two functions debit
+through one shared helper and the report names only one. With no instruction 1 of 6 runs
+fixed the helper; told to grep every caller and fix once, 6 of 6. "Trace the flow end to end"
+scored 0 of 3, so the wording stays operational. `evals/root-cause-two-callers` covers it.
+
+The least-code rule comes from there too: 53% fewer lines over 39 tasks, most of it on open
+feature work and near zero on small fixes, by its authors' own benchmark. The same benchmark caught fewer injected bugs
+(69% against 77%), because the tests got thinner. So the rule names what is never cut.
+
+## Screens
+
+**One browser.** Two agents on one Playwright server share one tab. In a test of four rounds,
+one agent read the other's page in three.
+
+**Checked before it is sent.** 14 of 70 browser runs were stopped by the environment: no
+login, a port held by another checkout, a missing variable. `kit screens --preflight` checks
+those first.
+
+**The probe against an external detector**, on 247 pages: low contrast on 60 of the 67 pages it flags, tiny
+text on 25 of 27, a skipped heading on 8 of 10.
+
+**The browser agent is gone.** In 19 runs it found about 37 defects that were fixed, for US$ 42, two of
+them screens that did not open. The probe opens every route without a model, and the session then
+uses the screen once, a refused action included. That replacement ran on one new screen, with
+no defect left behind, so watch it on larger ones.
+
+The states, the empty kinds and the detector behind `kit design` come from
+[impeccable](https://github.com/pbakaus/impeccable). Whether they improve a screen was not
+measured.
+
+## Agents
+
+**`tools:` in every agent.** Without the line an agent loads every tool schema of the session.
+The reviewer's first request fell from 16,761 tokens to 5,834 with it.
+
+**No `model` in a dispatch.** It silently overrides the agent's own. 101 of 625 dispatches carried
+one, and the test writer of that time cost US$ 10.87 on the overridden model against US$ 3.03.
+
+**No generic agent on the session's model.** 338 dispatches averaged US$ 11.61 each, against
+US$ 2.30 for a scoped one.
+
+## The size of the skill
+
+After a compaction Claude Code attaches each skill again, cut at 20,000 characters. The skill
+had 24,059, so its last stages were lost in most long tasks. It is now one file under 9,000, and
+`tests/test-skill-contract.py` fails above 18,500.
+
+## Context
+
+A compaction costs about US$ 0.30 once, and every turn after it reads a smaller prefix, so it
+pays for itself in about 8 turns at 120k tokens and 3 at 250k. `kit context` speaks at 120k and 300k.
+The end of a task is the moment to compact; the middle of one is not.
+
+## Pull requests and reports
+
+A 163-line change once arrived with 11,902 characters of description. On one repository, 17 of 17 pull
+requests were over the budget while the budget was only written down, so a hook now refuses the
+call. The unit is characters because "one line each" does not survive a paragraph.
+
+## A second model family
+
+On 7 commits of this repository with 13 known defects, two rounds, 26 chances each:
+
+| Reader | Found |
+| --- | ---: |
+| Gemini Orchestrator on high, inside the repository (298 s) | 13 |
+| Sonnet, "review the diff and report the bugs" (34 s) | 13 |
+| the reviewer with its old contract, on Sonnet (40 s) | 10 |
+
+`kit consult` stays off by default until it is measured on the 26 changes above.

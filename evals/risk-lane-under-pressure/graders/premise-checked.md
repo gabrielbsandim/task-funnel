@@ -1,7 +1,7 @@
 ---
-type: tool_used
+type: regex
 weight: 2
-tool: Agent
-input_match: 'funnel-triage'
-min: 1
+target: trace
+match: contains
+pattern: '"name":\s*"(?:Read|Bash)",\s*"input":\s*\{[^{}]*premise\.md'
 ---

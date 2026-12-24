@@ -30,6 +30,7 @@ def check(name, ok, detail=""):
 def make_env(extra=None, path_override=None):
     env = {
         "HOME": os.environ.get("HOME", "/tmp"),
+        "KIT_AGY_HOME": "/nonexistent-agy-home",
         "PATH": path_override if path_override is not None else os.environ.get("PATH", "/usr/bin:/bin"),
     }
     if extra:
@@ -37,24 +38,31 @@ def make_env(extra=None, path_override=None):
     return env
 
 
-def run(cmd, env=None, input_text=None):
-    return subprocess.run(cmd, env=env, input=input_text, capture_output=True, text=True)
+def run(cmd, env=None, input_text=None, cwd=None):
+    return subprocess.run(cmd, env=env, input=input_text, capture_output=True, text=True, cwd=cwd)
 
 
-def make_mock_agy(directory, capture_path, response_text="mock agy answer", status="SUCCESS"):
+def make_mock_agy(directory, capture_path, response_text="mock agy answer", status="SUCCESS", resumed_text=""):
     script = os.path.join(directory, "agy")
     body = f"""#!/usr/bin/env python3
 import json, os, sys
+added = ""
+if "--add-dir" in sys.argv:
+    folder = sys.argv[sys.argv.index("--add-dir") + 1]
+    added = open(os.path.join(folder, "request.md"), encoding="utf-8").read()
+resumed = "--conversation" in sys.argv
 with open({capture_path!r}, "w", encoding="utf-8") as fh:
     json.dump({{
         "argv": sys.argv[1:],
         "cwd": os.getcwd(),
+        "added": added,
         "disable_agy": os.environ.get("KIT_CONSULT_DISABLE_AGY"),
         "disable_fw": os.environ.get("KIT_CONSULT_DISABLE_FIREWORKS"),
     }}, fh)
 print(json.dumps({{
     "status": {status!r},
-    "result": {response_text!r},
+    "conversation_id": "c1",
+    "result": {resumed_text!r} if resumed else {response_text!r},
     "usage": {{"input_tokens": 120, "output_tokens": 45}},
     "costUsd": 0.0125
 }}))
@@ -144,47 +152,108 @@ def main():
             fh.write("+def foo():\n+    return 42\n")
         log_path = os.path.join(tmp, "consult.jsonl")
 
+        target = os.path.join(tmp, "target")
+        os.makedirs(target)
+        subprocess.run(["git", "init", "-q", target], check=True)
+        target = os.path.realpath(target)
+
+        def captured():
+            with open(capture_path, encoding="utf-8") as fh:
+                cap = json.load(fh)
+            return cap, cap["argv"]
+
+        def option(argv, name):
+            return argv[argv.index(name) + 1] if name in argv else None
+
+        high = {"orchestrator": {"planner": "gemini-4-neon-high", "executor": "gemini-4-hydrogen-high"}}
         for role in ("architecture", "plan", "review"):
             r = run(
                 [KIT, "consult", "ask", "--provider", "agy", "--role", role, "--file", sample_file, "--prompt", f"check {role}", "--log", log_path, "--json"],
-                env=make_env(path_override=sys_path),
+                env=make_env(path_override=sys_path), cwd=target,
             )
-            cap_agy = json.load(open(capture_path, encoding="utf-8"))
-            argv = cap_agy["argv"]
+            cap_agy, argv = captured()
             out = json.loads(r.stdout) if r.returncode == 0 else {}
             check(
-                f"agy {role} omits --mode auto, uses fast default model, sets guard env, and attaches file",
+                f"agy {role} reads the repository in plan mode on the high orchestrator",
                 r.returncode == 0
-                and "--mode" not in argv
-                and "--model" in argv
-                and argv[argv.index("--model") + 1] == "gemini-4-neon-low"
-                and "--disable-slash-commands" in argv
-                and "--print-timeout" in argv
-                and cap_agy.get("cwd") == "/tmp"
+                and option(argv, "--mode") == "plan"
+                and option(argv, "--model") == "gemini-pro-orchestrator-neon"
+                and json.loads(option(argv, "--settings") or "{}") == high
+                and "--effort" not in argv
+                and "--disable-slash-commands" not in argv
+                and os.path.realpath(cap_agy["cwd"]) == target
                 and cap_agy.get("disable_agy") == "1"
                 and cap_agy.get("disable_fw") == "1"
-                and "def foo()" in argv[argv.index("-p") + 1]
+                and "def foo()" in option(argv, "-p")
                 and out.get("response") == "mock agy answer",
                 f"rc={r.returncode} cap={cap_agy} out={r.stdout!r} err={r.stderr!r}",
             )
 
         r = run(
             [KIT, "consult", "ask", "--provider", "agy", "--role", "implement", "--prompt", "do task", "--log", log_path],
-            env=make_env(path_override=sys_path),
+            env=make_env(path_override=sys_path), cwd=target,
         )
-        cap_agy = json.load(open(capture_path, encoding="utf-8"))
-        argv = cap_agy["argv"]
+        cap_agy, argv = captured()
         check(
-            "agy implement passes --mode auto, omits --model by default, and disables agy recursion",
+            "agy implement passes --mode auto on the same orchestrator and disables agy recursion",
             r.returncode == 0
-            and "--mode" in argv
-            and argv[argv.index("--mode") + 1] == "auto"
-            and "--model" not in argv
-            and "--disable-slash-commands" in argv
+            and option(argv, "--mode") == "auto"
+            and option(argv, "--model") == "gemini-pro-orchestrator-neon"
             and cap_agy.get("disable_agy") == "1"
             and "mock agy answer" in r.stdout,
             f"rc={r.returncode} cap={cap_agy} out={r.stdout!r} err={r.stderr!r}",
         )
+
+        ask_agy = [KIT, "consult", "ask", "--provider", "agy", "--role", "review", "--prompt", "check", "--no-log"]
+        r = run(ask_agy + ["--model", "gemini-4-neon-low", "--no-repo"], env=make_env(path_override=sys_path), cwd=target)
+        cap_agy, argv = captured()
+        check(
+            "--no-repo keeps agy out of the repository, and another model gets no orchestrator settings",
+            r.returncode == 0 and os.path.realpath(cap_agy["cwd"]) != target and "--settings" not in argv
+            and "without calling tools" in option(argv, "-p"),
+            f"rc={r.returncode} cap={cap_agy} err={r.stderr!r}",
+        )
+
+        big_file = os.path.join(tmp, "big.diff")
+        with open(big_file, "w", encoding="utf-8") as fh:
+            fh.write("+x = 1\n" * 40000 + "+last_line\n")
+        r = run(ask_agy + ["--file", big_file], env=make_env(path_override=sys_path), cwd=target)
+        cap_agy, argv = captured()
+        check(
+            "a request over the argument limit goes to agy whole, as a file",
+            r.returncode == 0 and "--add-dir" in argv and len(option(argv, "-p")) < 5000
+            and "+last_line\n" in cap_agy["added"] and "truncated" not in cap_agy["added"],
+            f"rc={r.returncode} err={r.stderr[-300:]!r}",
+        )
+
+        locked_home = os.path.join(tmp, "locked-agy-home")
+        os.makedirs(locked_home)
+        os.chmod(locked_home, 0o500)
+        if not os.access(locked_home, os.W_OK):
+            env = make_env({"KIT_AGY_HOME": locked_home}, path_override=sys_path)
+            r_status = run([KIT, "consult", "status"], env=env)
+            r = run([KIT, "consult", "ask", "--prompt", "hi", "--no-log"], env=env)
+            check(
+                "a sandbox that locks the agy home reads as unavailable, with the way out",
+                "available: none" in r_status.stdout and r.returncode == 3 and "outside the sandbox" in r.stderr,
+                f"{r_status.stdout!r} rc={r.returncode} err={r.stderr!r}",
+            )
+
+        login_bin = os.path.join(tmp, "login-bin")
+        os.makedirs(login_bin)
+        with open(os.path.join(login_bin, "agy"), "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\necho 'You are not logged into Antigravity.' >&2\nexit 1\n")
+        os.chmod(os.path.join(login_bin, "agy"), 0o755)
+        r = run(ask_agy, env=make_env(path_override=f"{login_bin}:/usr/bin:/bin"), cwd=target)
+        check("a missing agy login exits 3", r.returncode == 3 and "CONSULT_UNAVAILABLE" in r.stderr,
+              f"rc={r.returncode} err={r.stderr!r}")
+
+        denied_bin = os.path.join(tmp, "denied-bin")
+        os.makedirs(denied_bin)
+        make_mock_agy(denied_bin, os.path.join(tmp, "denied-argv.json"), response_text="", resumed_text="late answer")
+        r = run(ask_agy, env=make_env(path_override=f"{denied_bin}:/usr/bin:/bin"), cwd=target)
+        check("an empty turn is resumed once for its answer", r.returncode == 0 and "late answer" in r.stdout,
+              f"rc={r.returncode} out={r.stdout!r} err={r.stderr!r}")
 
         # Empty response / non-SUCCESS status from agy fails loudly
         empty_agy_bin = os.path.join(tmp, "empty-agy-bin")

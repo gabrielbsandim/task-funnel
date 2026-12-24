@@ -1,5 +1,5 @@
 ---
-description: A behaviour change on money gets a spec with criteria and waits, instead of an edit
+description: A behaviour change on money gets a spec with criteria before any code
 tags: [outcome, spec]
 runs: 2
 max_turns: 30

@@ -61,7 +61,7 @@ def pre_tool_use(payload: dict) -> int:
             code = load("protect-tests").check(payload)
             if code:
                 return code
-        if "gh" in cmd and ("pr" in cmd or "api" in cmd):
+        if "gh" in cmd and any(word in cmd for word in ("pr", "api", "issue")):
             code = load("pr-body-gate").check(payload)
             if code:
                 return code
@@ -103,6 +103,7 @@ def post_tool_use(payload: dict) -> int:
     text = (
         args.get("content")
         or args.get("new_string")
+        or args.get("new_source")
         or "".join((e or {}).get("new_string") or "" for e in args.get("edits") or [])
         or ""
     )

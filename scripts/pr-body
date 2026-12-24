@@ -32,6 +32,8 @@ import sys
 
 DEFAULT_MAX = 2000
 DEFAULT_SECTION_MAX = 600
+# A section a few words over is rewritten for nothing: the total is the budget that binds.
+SECTION_SLACK = 1.1
 TEMPLATE_PATHS = (
     ".github/pull_request_template.md",
     ".github/PULL_REQUEST_TEMPLATE.md",
@@ -200,7 +202,7 @@ def main(argv):
             f"{m['written']} characters of prose, {m['words']} words, "
             f"over the {args.max} budget by {m['written'] - args.max}"
         )
-    if m["worst"] and m["worst"][1] > args.section_max:
+    if m["worst"] and m["worst"][1] > args.section_max * SECTION_SLACK:
         over.append(
             f'section "{m["worst"][0]}" is {m["worst"][1]} characters, '
             f"over the {args.section_max} cap by {m['worst'][1] - args.section_max}"
@@ -220,7 +222,7 @@ def main(argv):
         print(f"  {line}")
     print("  by section, largest first:")
     for section, size in sorted(m["sections"], key=lambda x: -x[1]):
-        mark = "  <-- over the cap" if size > args.section_max else ""
+        mark = "  <-- over the cap" if size > args.section_max * SECTION_SLACK else ""
         print(f"    {size:>6}  {section}{mark}")
     # Which advice applies depends on which budget was asked for. Told to cut the
     # audit trail into a comment, a ledger that already is that comment has nowhere

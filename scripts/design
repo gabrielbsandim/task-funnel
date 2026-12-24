@@ -3,7 +3,7 @@
 
     kit design [--base REF] [--json]
 
-The direct lane sends no browser lens, so this is the only look its screens get.
+The direct lane opens no browser, so this is the only look its screens get.
 Rules, with impeccable's detector thresholds where it has one: gradient-text,
 side-tab, bounce-easing, tiny-text, tight-leading, wide-tracking, off-token, img-alt,
 outline-none and motion-no-reduce. Only added lines in files under browser.screenGlobs

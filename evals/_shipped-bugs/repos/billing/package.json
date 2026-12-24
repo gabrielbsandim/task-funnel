@@ -1,0 +1,6 @@
+{
+  "name": "site-billing",
+  "private": true,
+  "type": "module",
+  "scripts": { "lint": "sh ci/lint.sh", "test": "node --test" }
+}

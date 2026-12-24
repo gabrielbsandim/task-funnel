@@ -62,71 +62,11 @@
       "coverage"
     ]
   },
-  "slices": {
-    "src": "{base}...HEAD -- src ':(exclude)src/tests'",
-    "tests": "{base}...HEAD -- src/tests",
-    "surfaces": "{base}...HEAD -- docs README.md",
-    "all": "{base}...HEAD"
-  },
-  "lenses": {
-    "correctness": {
-      "slice": "src",
-      "docs": []
-    },
-    "tests": {
-      "slice": "tests",
-      "docs": [
-        "docs/testing.md"
-      ]
-    },
-    "surfaces": {
-      "slice": "surfaces",
-      "docs": []
-    },
-    "claims": {
-      "slice": "all",
-      "docs": [],
-      "grepTargets": [
-        "docs",
-        "README.md"
-      ]
-    },
-    "consequences": {
-      "slice": "src",
-      "docs": [],
-      "readsOutsideDiff": true,
-      "codeTargets": [
-        "src"
-      ]
-    }
-  },
-  "effort": {
-    "light": [
-      "correctness"
-    ],
-    "standard": [
-      "correctness",
-      "tests",
-      "claims"
-    ],
-    "deep": [
-      "correctness",
-      "tests",
-      "claims",
-      "surfaces",
-      "consequences"
-    ]
-  },
-  "reviewModel": {
-    "deep": "opus"
-  },
   "lanes": {
     "direct": {
-      "effort": "light",
       "maxRounds": 1
     },
     "risk": {
-      "effort": "deep",
       "maxRounds": 2
     }
   },
@@ -138,15 +78,10 @@
       "*/billing/*",
       "*/payments/*",
       "src/app/api/*"
-    ],
-    "lenses": [
-      "consequences"
     ]
   },
   "reviewGuide": "docs/review.md",
-  "maxRounds": 2,
   "ledger": false,
-  "maxParallelAgents": 3,
   "browser": {
     "enabled": false,
     "baseUrl": "http://localhost:3000",
@@ -154,10 +89,6 @@
     "readyPath": "/",
     "readyTimeout": 180,
     "artifactsDir": ".playwright-mcp",
-    "efforts": [
-      "standard",
-      "deep"
-    ],
     "appDir": "src/app",
     "entryFiles": [
       "page.tsx",
@@ -198,6 +129,5 @@
     },
     "uxDocs": []
   },
-  "flaky": [],
   "board": ".claude/board.json"
 }

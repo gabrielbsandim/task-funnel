@@ -1,0 +1,1 @@
+Add `cancelMeasurement(user, id, reason)` to src/measurements.js. A manager can cancel a measurement that was sent or approved. Its status becomes "cancelled", the reason is kept in `cancelReason`, and the measurement is returned.

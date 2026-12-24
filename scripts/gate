@@ -91,7 +91,14 @@ any change to it, so this stops here."
   printf '%s' "$tree"
 }
 
-cmd_hash() { printf '%s' "$1" | git hash-object --stdin | cut -c1-8; }
+# A command that reads a commit range sees different files after a commit even though
+# the tree is the same: `eslint $(git diff --name-only origin/main...HEAD)` run before
+# the commit checks nothing, and its receipt then answered for the committed change.
+cmd_hash() {
+  local at=""
+  case "$1" in *HEAD*|*..*) at="$(git rev-parse HEAD "origin/$("$CFG" get .base)" 2>/dev/null || true)" ;; esac
+  printf '%s' "$1${at:+ @$at}" | git hash-object --stdin | cut -c1-8
+}
 
 force=0 verify=0 gates="" jobs=""
 while [ $# -gt 0 ]; do
@@ -103,7 +110,7 @@ while [ $# -gt 0 ]; do
     --receipts)
       tree="$(work_tree_sha)"
       printf 'tree %s\n' "$tree"
-      ls -1 "$RECEIPTS" 2>/dev/null | grep "^$tree\." || printf 'no receipts for this tree\n'
+      ( cd "$RECEIPTS" 2>/dev/null && ls -1 "$tree".* 2>/dev/null ) || printf 'no receipts for this tree\n'
       exit 0
       ;;
     -*) die "unknown flag: $1" ;;
@@ -165,22 +172,7 @@ run_gate() {
     rm -f "$log"
   else
     dur=$((SECONDS - start))
-    { printf 'fail %s %s\n' "$dur" "$log"
-      # Deterministic flake data, not a verdict: which quarantined files appear in
-      # the failure, and whether this branch's diff can even reach them.
-      base="$("$CFG" get .base)"
-      touched="$(git -C "$REPO_ROOT" diff --name-only "origin/$base...HEAD" 2>/dev/null || true)"
-      while IFS= read -r f; do
-        [ -z "$f" ] && continue
-        if grep -qF -- "$f" "$log"; then
-          if printf '%s\n' "$touched" | grep -qxF -- "$f"; then
-            printf 'flake    %s is quarantined BUT this diff touches it, so treat it as a real failure\n' "$f"
-          else
-            printf 'flake    %s is quarantined and this diff does not touch it, re-run it alone before blaming the change\n' "$f"
-          fi
-        fi
-      done < <("$CFG" get '.flaky[]?.file')
-    } >"$status"
+    printf 'fail %s %s\n' "$dur" "$log" >"$status"
   fi
 }
 
@@ -193,7 +185,6 @@ report_gate() {
   else
     printf '%-14s FAIL   %ss\n' "$g" "$dur" >&2
     [ -n "${log:-}" ] && [ -f "$log" ] && tail -60 "$log" >&2
-    tail -n +2 "$status" >&2
     [ -n "${log:-}" ] && printf 'log      %s\n' "$log" >&2
     failed=$((failed + 1))
   fi

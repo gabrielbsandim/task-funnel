@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/gabrielbsandim/task-funnel/main/templates/funnel.schema.json",
   "title": "task-funnel funnel config",
-  "description": "Describes one repository to the task funnel: its base branch, its gate commands, which paths are source and which are tests, and which document each review lens reads. `kit config check` validates the same things this schema does, plus the ones a schema cannot see: whether the branch has a remote, whether the paths exist, and whether every name cross-references something real.",
+  "description": "Describes one repository to the task funnel: its base branch, its gate commands, the paths that put a task on the risk lane, and how its screens are reached. `kit config check` looks at the top-level key names and at what a schema cannot see: whether the branch has a remote, whether the documents exist, and whether every name cross-references something real. It does not check types or nested keys.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -145,116 +145,36 @@
     },
     "slices": {
       "type": "object",
-      "description": "Named git diff ranges. Each value is appended to `git diff`, so it carries both the range and the pathspec: `{base}...HEAD -- src ':(exclude)src/tests'`. A slice whose paths do not exist produces an empty diff, which downstream reads as nothing to review, so `kit config check` verifies the paths.",
-      "minProperties": 1,
+      "description": "Only `all` is read: what `git diff` compares for the review, range and pathspec, such as `{base}...HEAD -- src`. Leave it out for the whole branch against its base. Lock files, `generated/` folders and files marked linguist-generated are always left out.",
+      "properties": {
+        "all": {
+          "type": "string"
+        }
+      },
       "additionalProperties": {
         "type": "string"
       }
     },
     "lenses": {
-      "type": "object",
-      "description": "One entry per review lens. Lenses that share a slice are dispatched together as numbered parts of one contract, which is why the slice is the grouping key and not the lens.",
-      "minProperties": 1,
-      "additionalProperties": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "slice"
-        ],
-        "properties": {
-          "slice": {
-            "type": "string",
-            "description": "A key of `slices`."
-          },
-          "docs": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Only the documents this lens needs. The blanket set is the largest single cost in a review, paid once per dispatch at the most expensive tier."
-          },
-          "grepTargets": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Prose surfaces the claims lens checks for sentences the change falsified. `kit review` greps them for the declaration names and multi-digit literals the diff touched and hands over a candidate list, instead of the lens reading whole files."
-          },
-          "readsOutsideDiff": {
-            "type": "boolean",
-            "description": "This lens is allowed to open files the diff does not touch, and is dispatched alone rather than grouped into its slice, because that permission contradicts the reading discipline every other lens carries. Reserve it: the discipline is what makes a slice lens cheap."
-          },
-          "codeTargets": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Where `kit review` greps for the callers of the declarations the diff touched, to hand a `readsOutsideDiff` lens a named file list instead of a codebase to sweep."
-          }
-        }
-      }
+      "deprecated": true,
+      "description": "Retired: nothing reads it. Accepted so an existing config stays valid; delete it."
     },
     "effort": {
-      "type": "object",
-      "description": "Which lenses each effort level runs. The level buys width in the first pass, not permission to iterate.",
-      "additionalProperties": {
-        "type": "array",
-        "items": {
-          "type": "string"
-        }
-      },
-      "properties": {
-        "light": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "standard": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "deep": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      }
+      "deprecated": true,
+      "description": "Retired: nothing reads it. Accepted so an existing config stays valid; delete it."
     },
     "reviewModel": {
-      "type": "object",
-      "description": "Per effort level, the model a review dispatch must be given, overriding the reviewer agent's own frontmatter. Omit it and nothing is passed, which is the normal case: the agent's frontmatter is what binds. Present only so a level whose subject matter is auth, tenancy, billing or a migration can buy a stronger reader without every other level paying for it.",
-      "additionalProperties": {
-        "type": "string"
-      },
-      "properties": {
-        "light": {
-          "type": "string"
-        },
-        "standard": {
-          "type": "string"
-        },
-        "deep": {
-          "type": "string"
-        }
-      }
+      "deprecated": true,
+      "description": "Retired: nothing reads it. Accepted so an existing config stays valid; delete it."
     },
     "lane": {
-      "type": "string",
-      "enum": [
-        "full",
-        "lite"
-      ],
-      "default": "full",
-      "description": "`lite` is for a repo where the per-task cost matters more than the extra readers: every task runs the direct lane, with one reviewer and one round, and a risky path adds `risk.lenses` to that round instead of buying a second. It defaults maxRounds to 1, ledger to false and the browser lens off; a value the repo names still wins. `kit config check` fails a lite repo whose effort level spreads its lenses over more than one slice, because that is more than one reviewer."
+      "deprecated": true,
+      "description": "Retired: nothing reads it. Accepted so an existing config stays valid; delete it."
     },
     "risk": {
       "type": "object",
       "additionalProperties": false,
-      "description": "The paths that put a change on the risk lane. `kit lane` and `kit review` match the changed files against `paths` and name the file and pattern that matched; `lenses` are added to whatever level the review runs at.",
+      "description": "The paths that put a change on the risk lane. `kit lane` and `kit review` match the changed files against `paths` and name the file and pattern that matched.",
       "properties": {
         "paths": {
           "type": "array",
@@ -264,31 +184,28 @@
           "description": "Shell case patterns matched against each changed path, so `*` crosses directories: `*/retry-logic.ts`."
         },
         "lenses": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Keys of `lenses`."
+          "deprecated": true,
+          "description": "Retired: nothing reads it. Accepted so an existing config stays valid; delete it."
         }
       }
     },
     "lanes": {
       "type": "object",
       "additionalProperties": false,
-      "description": "What each lane's review costs. `direct` is the default lane, `risk` is the one a path in `risk.paths` or the triage agent puts a task on.",
+      "description": "How many review rounds each lane allows. `direct` is the default lane, `risk` is the one a path in `risk.paths` or the task skill puts a task on.",
       "properties": {
         "direct": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
             "effort": {
-              "type": "string",
-              "description": "A key of `effort`: the lenses this lane's review runs."
+              "deprecated": true,
+              "description": "Retired: nothing reads it. Accepted so an existing config stays valid; delete it."
             },
             "maxRounds": {
               "type": "integer",
               "minimum": 1,
-              "description": "Review rounds this lane allows per branch, counted by `kit review` per head SHA. Falls back to the top-level `maxRounds`."
+              "description": "Review rounds this lane allows per branch, counted by `kit review` per head SHA. Defaults to 1; the top-level `maxRounds` does not reach this lane."
             }
           }
         },
@@ -297,8 +214,8 @@
           "additionalProperties": false,
           "properties": {
             "effort": {
-              "type": "string",
-              "description": "A key of `effort`: the lenses this lane's review runs."
+              "deprecated": true,
+              "description": "Retired: nothing reads it. Accepted so an existing config stays valid; delete it."
             },
             "maxRounds": {
               "type": "integer",
@@ -310,17 +227,13 @@
       },
       "default": {
         "direct": {
-          "effort": "light",
           "maxRounds": 1
-        },
-        "risk": {
-          "effort": "deep"
         }
       }
     },
     "reviewGuide": {
       "type": "string",
-      "description": "A document every review dispatch reads first: what this repository's reviewers keep finding and what it has already decided. `kit config check` fails when the file is missing."
+      "description": "A document every reviewer reads first: what reviews of this repository keep finding and what it has already decided. `kit config check` fails when the file is missing."
     },
     "prices": {
       "type": "object",
@@ -402,7 +315,7 @@
     "ui": {
       "type": "object",
       "additionalProperties": false,
-      "description": "What `kit design` holds the added screen lines to. It scans files under browser.screenGlobs, with or without a browser lens.",
+      "description": "What `kit design` holds the added screen lines to. It scans files under browser.screenGlobs, whether or not a browser opens them.",
       "properties": {
         "tokens": {
           "type": "array",
@@ -418,20 +331,29 @@
       }
     },
     "maxParallelAgents": {
-      "type": "integer",
-      "minimum": 1,
-      "description": "Concurrency ceiling for read-only fan-out. Set it from the machine, not from the number of lenses: 3 to 5 is where published guidance lands, and a 6 GB box crashes above 4.",
-      "default": 3
+      "deprecated": true,
+      "description": "Retired: nothing reads it. Accepted so an existing config stays valid; delete it."
     },
     "gateJobs": {
       "type": "integer",
       "minimum": 1,
       "description": "How many non-exclusive gates of one stage may run at once. Defaults to 1, which is strictly serial and is what every version before this did. Raise it only after checking that the stage's gates do not write over each other."
     },
+    "consult": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The second model family. Off unless enabled, because it lets another vendor's model read this repository.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "`kit review` prints one for the first round of either lane, where the advisor attacks the change. The advisor (local agy) can read any file in the repository and search the web, so turn it on only where the code may be sent to Google."
+        }
+      }
+    },
     "browser": {
       "type": "object",
       "additionalProperties": false,
-      "description": "The browser lenses. Off unless enabled, because a lens pointed at a dev server that does not exist fails on first use.",
+      "description": "How `kit screens --probe` and the session open this repository's screens. Off unless enabled, because pointed at a dev server that does not exist it fails on first use.",
       "properties": {
         "enabled": {
           "type": "boolean"
@@ -443,7 +365,7 @@
         },
         "start": {
           "type": "string",
-          "description": "Command that brings the app up. Never run by a gate: the lens owns it."
+          "description": "Command that brings the app up. Never run by a gate: `kit screens --probe` starts it and stops it."
         },
         "readyPath": {
           "type": "string",
@@ -458,11 +380,8 @@
           "description": "Where Playwright MCP writes snapshots, console logs and screenshots. Must be ignored by git, or its output changes the working-tree SHA and invalidates every gate receipt."
         },
         "efforts": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Effort levels that pay for a browser. Each must name a level in effort."
+          "deprecated": true,
+          "description": "Retired: nothing reads it. Accepted so an existing config stays valid; delete it."
         },
         "appDir": {
           "type": "string",
@@ -551,32 +470,13 @@
           "items": {
             "type": "string"
           },
-          "description": "This repo's frontend and design documents. The UX lens cites them, so a finding is a deviation from the repo rather than a preference."
+          "description": "This repo's frontend and design documents. An interface finding cites them, so it is a deviation from the repo rather than a preference."
         }
       }
     },
     "flaky": {
-      "type": "array",
-      "description": "Known-flaky test files. A gate red in a file the diff never touched is a wasted fix round, so `kit gate` reports whether a failing file is on this list and whether this branch can even reach it. Each entry carries why, so the list can be emptied instead of growing.",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "file",
-          "why"
-        ],
-        "properties": {
-          "file": {
-            "type": "string"
-          },
-          "issue": {
-            "type": "string"
-          },
-          "why": {
-            "type": "string"
-          }
-        }
-      }
+      "deprecated": true,
+      "description": "Retired: nothing reads it. Accepted so an existing config stays valid; delete it."
     },
     "board": {
       "type": "string",

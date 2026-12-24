@@ -1,21 +1,18 @@
 #!/usr/bin/env python3
-"""PreToolUse: refuses the four ways a green suite gets faked.
+"""PreToolUse: refuses three ways a green suite gets faked, and a blind force push.
 
 A funnel that gates on a green test run is worth exactly as much as the run is
-hard to fake. These are the shortcuts, in the order an agent under time pressure
-reaches for them:
+hard to fake. These are the shortcuts it refuses:
 
-  1. delete or empty a test file
-  2. mark it skipped, or focus one test so the rest never run
-  3. lower a coverage threshold until the number passes
-  4. push with the hook disabled
+  1. mark a test skipped, or focus one so the rest never run
+  2. lower or remove a coverage threshold until the number passes
+  3. commit or push with the hook disabled
 
-None of the four is ever the right fix, and all four leave a green report
-attached, which is worse than a red one. Exit 2 blocks and returns stderr to the
-model as a correction.
+Each leaves a green report attached, which is worse than a red one. A deleted or
+emptied test is not refused: the reviewer sees it in the diff. An edit made through
+the shell is not seen here either. Exit 2 blocks and returns stderr to the model.
 
-Registered for Write, Edit and Bash. Bash is where 4 lives; the other three are
-edits.
+Registered for Write, Edit and Bash. Bash is where 3 and the force push live.
 """
 import json
 import os
@@ -26,29 +23,47 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kit_paths  # noqa: E402  (needs the path above; the hook runs as a script)
 from shell_text import executed  # noqa: E402
 
-TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)/|\.(test|spec)\.[jt]sx?$|_test\.(py|go)$|test_[^/]+\.py$")
+TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec|e2e)/|\.(test|spec)\.[cm]?[jt]sx?$|_test\.(py|go)$|(^|/)test_[^/]+\.py$")
+CODE = re.compile(r"\.(?:[cm]?[jt]sx?|py|go|rb|rs|java|kt|php|swift|cs|vue|svelte)$")
+PROSE = re.compile(r"\.(?:mdx?|txt|rst)$", re.IGNORECASE)
 
-# Focus and skip markers across the common runners.
+# Focus and skip markers across the common runners. `skipIf(condition)` is an honest
+# skip, so only a condition that is always true counts.
 SKIP = re.compile(
-    r"\b(?:describe|it|test|context|suite|bench)\s*\.\s*(?:skip|only|todo|failing)\b"
+    r"\b(?:describe|it|test|context|suite|bench)(?:\s*\.\s*\w+)*?\s*\.\s*(?:skip|only|todo|failing)\b"
+    r"|\b(?:describe|it|test|suite)\s*\.\s*skipIf\s*\(\s*(?:true|1)\b"
     r"|\b(?:xit|xdescribe|fit|fdescribe)\s*\("
-    r"|@(?:pytest\.mark\.)?skip\b"
+    r"|@(?:pytest\.mark\.|unittest\.)?skip\b"
+    r"|@pytest\.mark\.skipif\s*\(\s*(?:True|1)\b"
+    r"|@pytest\.mark\.xfail\b"
     r"|\bt\.Skip\s*\("
-    r"|\.skip\s*\(\s*['\"]"
 )
 
 # A threshold going down. Matches the assignment, not the word, so a doc that
 # mentions "lines: 90" in prose is not the target.
 THRESHOLD = re.compile(
-    r"\b(lines|branches|functions|statements|coverage|threshold|minCoverage)\s*[:=]\s*(\d{1,3})\b",
+    r"\b(lines|branches|functions|statements|coverage|threshold|minCoverage|fail_under)[\"']?\s*[:=]\s*(\d{1,3}(?:\.\d+)?)\b",
     re.IGNORECASE,
 )
-THRESHOLD_FILE = re.compile(r"(vitest|jest|nyc|karma|pytest|codecov|coverage)[.\-]?", re.IGNORECASE)
+THRESHOLD_FILE = re.compile(
+    r"^(?:vite|vitest|jest|karma|nyc|c8|codecov)[\w.-]*\.(?:[cm]?[jt]s|json|ya?ml|toml|ini)$"
+    r"|^coverage[\w.-]*\.(?:json|ya?ml|toml|ini)$"
+    r"|^\.(?:nycrc|c8rc|coveragerc)[\w.]*$"
+    r"|^(?:pytest\.ini|pyproject\.toml|setup\.cfg|tox\.ini|package\.json)$",
+    re.IGNORECASE,
+)
 
-NO_VERIFY = re.compile(r"\bgit\s+(?:push|commit)\b[^;&|\n]*\s(?:--no-verify|-n)\b")
-# `--force-with-lease` starts with `--force`, so the lookahead has to sit right
-# after the word rather than at the end of the command.
-FORCE_PUSH = re.compile(r"\bgit\s+push\b[^;&|\n]*\s(?:--force(?!-with-lease)|-f)\b")
+# A worktree session writes `git -C <path> push`, so global options may sit before the verb.
+GIT = r"\bgit(?:\s+(?:-[Cc]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+"
+REST = r"\b[^;&|\n]*\s"
+# `-n` skips the hook on a commit and is a dry run on a push. Only flags that take no
+# value may sit before it in a cluster, so `-mfinal` is a message.
+NO_VERIFY = re.compile(
+    GIT + r"(?:push|commit)" + REST + r"--no-verify\b"
+    r"|" + GIT + r"commit" + REST + r"-[aeiopqsvz]*n[A-Za-z]*(?=\s|$)"
+    r"|\bgit\s[^;&|\n]*-c\s*core\.hooks[Pp]ath=\S*[^;&|\n]*\s(?:push|commit)\b"
+)
+FORCE_PUSH = re.compile(GIT + r"push" + REST + r"(?:--force(?![\w-])|-[nuvqd46]*f[A-Za-z]*(?=\s|$)|\+[\w@])")
 
 
 def block(message: str) -> int:
@@ -61,39 +76,33 @@ def check_edit(path: str, new_text: str, old_text: str) -> int:
     if kit_paths.is_own_test(path):
         return 0
 
-    if NO_VERIFY.search(new_text):
+    if not PROSE.search(path) and NO_VERIFY.search(new_text) and not NO_VERIFY.search(old_text):
         return block(
             "Blocked: --no-verify in a file. The pre-push hook is a gate, not an obstacle."
         )
 
-    if TEST_PATH.search(path):
-        if SKIP.search(new_text) and not SKIP.search(old_text):
-            return block(
-                "Blocked: this edit adds a skip or a focus marker to a test file.\n"
-                "A focused test silently stops running every other test in the file, and a\n"
-                "skipped test is a deleted test that still reports green. If the test is wrong,\n"
-                "fix the assertion. If the code is wrong, fix the code. If the test is a known\n"
-                "flake, put it in the funnel config's `flaky` list, where the runner reads it."
-            )
-        # An edit that removes every assertion is a deletion wearing a diff.
-        assertions = re.compile(r"\b(expect|assert|assertEqual|should|require\.|t\.Error)\b")
-        if old_text and assertions.search(old_text) and not assertions.search(new_text):
-            return block(
-                "Blocked: this edit removes every assertion from a test file.\n"
-                "A test with no assertion passes unconditionally. Change what it asserts, or\n"
-                "delete the file deliberately and say so in the report."
-            )
+    is_test = TEST_PATH.search(path) and CODE.search(path)
+    if is_test and len(SKIP.findall(new_text)) > len(SKIP.findall(old_text)):
+        return block(
+            "Blocked: this edit adds a skip or a focus marker to a test file.\n"
+            "A focused test silently stops running every other test in the file, and a\n"
+            "skipped test is a deleted test that still reports green. If the test is wrong,\n"
+            "fix the assertion. If the code is wrong, fix the code."
+        )
 
-    if THRESHOLD_FILE.search(path):
-        old_values = {k.lower(): int(v) for k, v in THRESHOLD.findall(old_text)}
-        for key, value in THRESHOLD.findall(new_text):
-            previous = old_values.get(key.lower())
-            if previous is not None and int(value) < previous:
-                return block(
-                    f"Blocked: {key} threshold lowered from {previous} to {value} in {path}.\n"
-                    "Lowering the bar is a project decision with an owner, and it is not this\n"
-                    "task. Write the missing test, or report the gap and stop."
-                )
+    if not THRESHOLD_FILE.search(os.path.basename(path)):
+        return 0
+    new_values = {k.lower(): float(v) for k, v in THRESHOLD.findall(new_text)}
+    for key, previous in THRESHOLD.findall(old_text):
+        value = new_values.get(key.lower())
+        if value is not None and value >= float(previous):
+            continue
+        change = "removed" if value is None else f"lowered from {previous} to {value:g}"
+        return block(
+            f"Blocked: {key} threshold {change} in {path}.\n"
+            "Lowering the bar is a project decision with an owner, and it is not this\n"
+            "task. Write the missing test, or report the gap and stop."
+        )
     return 0
 
 

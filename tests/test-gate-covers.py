@@ -9,6 +9,7 @@ is the claim and the log is the fact.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -105,6 +106,29 @@ def main():
             fh.write("edit\n")
         run(GATE, root, "suite")
         check("a new tree runs the covered gate again", runs(root)[-1], "test")
+
+        # Repositories still carry the retired key, and must keep passing the check.
+        write_cfg(root, {**CFG, "flaky": [{"file": "a.test.ts", "why": "x"}]})
+        r = run(os.path.join(os.path.dirname(GATE), "funnel-config"), root, "check")
+        check("a retired key is named, not refused",
+              (bool(re.search(r"^retired .*\bflaky\b", r["stdout"], re.M)), "unknown key" in r["stdout"] + r.get("stderr", "")), (True, False))
+        write_cfg(root, CFG)
+
+        # A command that reads a commit range proves nothing about the next commit.
+        ranged = json.loads(json.dumps(CFG))
+        ranged["gates"]["lint"]["cmd"] = "git diff --name-only origin/main...HEAD | wc -l >> runs.log"
+        ranged["stages"]["lint"] = ["lint"]
+        write_cfg(root, ranged)
+        run(GATE, root, "lint")
+        check("a range gate before the commit sees no file", runs(root)[-1], "0")
+        git(root, "add", "a.txt")
+        git(root, "commit", "-q", "-m", "a")
+        run(GATE, root, "lint")
+        check("and runs again on the same tree once it is committed", runs(root)[-1], "1")
+        before = len(runs(root))
+        run(GATE, root, "lint")
+        check("then its receipt holds", len(runs(root)), before)
+        write_cfg(root, CFG)
 
         # The reverse is not implied: the plain suite never proves coverage.
         with open(os.path.join(root, "b.txt"), "w") as fh:

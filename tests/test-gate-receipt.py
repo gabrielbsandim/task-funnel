@@ -81,6 +81,11 @@ with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
     src = os.path.join(task, "src", "fee.ts")
     check("code edited in a funnel worktree, no gate", run([user(), edit(src)]), 2)
     check("the gate ran after the edit", run([user(), edit(src), bash("env -C %s kit gate implement_first_pass" % task)]), 0)
+    for ran in ('"${CLAUDE_PLUGIN_ROOT}/scripts/kit" gate ship', "K=/p/scripts/kit; $K gate ship",
+                "cd /x && kit gate ship", "X=1 timeout 600 kit gate ship", "bash /p/scripts/gate ship"):
+        check("counts as the gate: %s" % ran, run([user(), edit(src), bash(ran)]), 0)
+    for said in ('grep -rn "kit gate" docs', "echo run kit gate later", 'git commit -m "kit gate is green"'):
+        check("only names the gate: %s" % said, run([user(), edit(src), bash(said)]), 2)
     check("a gate before the edit does not count", run([user(), bash("kit gate implement_first_pass"), edit(src)]), 2)
     check("a grep is not the repository's gate", run([user(), edit(src), bash("grep -c fee %s" % src)]), 2)
     check("a prose edit asks for nothing", run([user(), edit(os.path.join(task, "docs", "a.md"))]), 0)

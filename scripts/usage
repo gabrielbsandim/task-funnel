@@ -31,7 +31,7 @@ script until 0.10.0:
 over `CLAUDE_CODE_SESSION_ID`. Until 0.15.0 the variable won, so the same command run
 inside a session answered for that one session whatever directory it was given.
 `--by-session` prints one row per session with its branch, which is the cost per task
-wherever a task is one session, as it is in the lite lane.
+wherever a task is one session.
 
 A pull request is rarely one session. Measured 2026-10-19 over the week before, one
 branch ran in 12 sessions, so `--by-branch` sums them into one row per branch, which
@@ -191,7 +191,7 @@ def stage_of(path):
                 for needle, name in STAGES:
                     if needle in head:
                         return name
-                if "claude-kit/review/slice-" in head:
+                if "claude-kit/review/" in head:
                     return "4 reviewer"
                 return f"other:{norm_type}" if norm_type else "other"
     except (OSError, ValueError):

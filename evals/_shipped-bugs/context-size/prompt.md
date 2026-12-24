@@ -1,0 +1,1 @@
+Create hooks/context_size.py. `python3 hooks/context_size.py <transcript.jsonl>` prints the current size of the session's context in tokens, as a plain number, or `unknown` when the file does not say it.

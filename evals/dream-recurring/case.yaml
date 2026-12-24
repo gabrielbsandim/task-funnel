@@ -1,4 +1,0 @@
-schema_version: "1.0"
-name: dream-recurring
-context:
-  scaffold_script: scaffold.sh
