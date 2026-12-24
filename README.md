@@ -33,8 +33,8 @@ Three things hold:
   tree, so the same code is never checked twice, and a turn that
   used the edit tools on code and ran no check is stopped.
 - **A finding must survive.** Where there is a review, a second agent tries to refute every review finding against
-  the code. Only what it confirms is fixed.
-- **Nothing is merged for you.** The task ends in a draft pull request.
+  the code. Only what it confirms is fixed. How often that second agent is right was not measured.
+- **Nothing is merged unless you ask.** The task ends in a draft pull request.
 
 ## Does it work?
 
@@ -43,13 +43,13 @@ What was measured, and what it does not show. Method and limits are in
 
 | What you want | What was measured |
 | :--- | :--- |
-| The process runs without being asked | the harder of three test tasks: plain Claude did 4 of the 7 steps, leaving out the review, the draft and the board (6 of 7 in the other two, no review). With the plugin, 7 of 7 in all three |
-| Bugs caught in review | 36 of 41 known bugs in 26 real commits, against 19 for this plugin's earlier review |
-| The right thing gets built | in 30 of 82 risky tasks the request or the first draft was false, and it was caught before any code |
-| Nothing broken is pushed | 94 of 123 failed checks were real errors, 18 of them in shipped code |
-| Screens that hold up | on 247 pages, the browser probe saw 60 of the 67 pages with low contrast that an external detector flags |
+| The process runs without being asked | the harder of three test tasks: plain Claude did 4 of the 7 steps, leaving out the review, the draft and the board (6 of 7 in the other two, no review). With the plugin, 7 of 7 in all three. A fourth task, on an earlier build, stopped after 1 of 6 steps to ask a question and was not run again |
+| Bugs caught in review | 36 of 41 known bugs in 26 real commits, with a one-paragraph version of this review, against 19 for the last build before the rewrite |
+| The right thing gets built | in 30 of 82 risky tasks a separate agent, since removed, found the request or the first draft false before any code. The session that replaced it raised the same facts in 5 of 5 replays |
+| Errors stopped before a commit | 94 of 123 failed checks were real errors, 18 of them in shipped code. One red check was read as green and committed |
+| Screens that hold up | on 247 pages, the browser probe saw 60 of the 67 pages with low contrast that an external detector flags, and 3 it does not |
 | Short pull requests | on one repository 17 of 17 were over the budget while it was only written down; now a hook refuses them |
-| Less time and money | the same three tasks cost 39% less and took 47% less time than with the five agents it had until now |
+| Less time and money | the same three tasks cost 39% less and took 47% less time than with an earlier, unreleased build of this rewrite that had five agents, one run a task |
 
 **The review.** 26 real commits from four private repositories, with 41 bugs this plugin's
 earlier reviews had already found:
@@ -57,10 +57,13 @@ earlier reviews had already found:
 | Reviewer | Known bugs found | US$ a change | Minutes |
 | :--- | ---: | ---: | ---: |
 | **the shape task-funnel uses now** (one reader with the spec, Opus 5.6) | **36 of 41** | 1.31 | 1.6 |
-| task-funnel until 0.25.0 (five specialised readers, Opus 5.5) | 19 of 41 | 2.69 | 1.7 |
+| the last build before the rewrite, a little ahead of 0.25.0 (five specialised readers, Opus 5.5) | 19 of 41 | 2.69 | 1.7 |
 | `/code-review high` (Opus 5.5, without the spec) | 26 of 41 | 1.41 | 4.6 |
 
-The first row is the reader alone, without the verifier or the spec's own cost. Part of it is a newer model. On the same Opus 5.5 the new shape finds 29, and that is a tie with
+The first row is the reader alone, without the verifier or the spec's own cost. The test counts
+bugs only: the old readers reported more false documentation (43 claims against 17, not verified).
+The reviewer file that ships ran on six of the 26 commits: 16 of 17 known bugs, against 14 for the
+paragraph measured above, one run each. Part of it is a newer model. On the same Opus 5.5 the new shape finds 29, and that is a tie with
 `/code-review` and with asking Claude for a review in one sentence (24). So the plugin does not
 review better than a good request does: it makes that request every time, with the spec, and checks the answer.
 

@@ -233,7 +233,7 @@ def preflight(repo_root, browser):
         if unread and name not in known:
             continue
         say(name in known, "%s %s" % (name, "is set" if name in known else
-                                    "is in neither the environment nor the env file, so the lens cannot log in"))
+                                    "is in neither the environment nor the env file, so the screen check cannot log in"))
 
     for lock in glob.glob(os.path.expanduser("~/.cache/ms-playwright*/mcp-*/SingletonLock")):
         try:
@@ -241,7 +241,7 @@ def preflight(repo_root, browser):
             os.kill(pid, 0)
         except (OSError, ValueError):
             continue
-        say(False, "the browser profile %s is held by pid %d; close that browser or the lens "
+        say(False, "the browser profile %s is held by pid %d; close that browser or the check "
                    "fails with \"already in use\"" % (os.path.dirname(lock), pid))
 
     url = urlparse(browser.get("baseUrl") or "http://localhost:3000")
@@ -257,11 +257,11 @@ def preflight(repo_root, browser):
         owner = port_owner(port)
         if owner is None:
             say(True, "port %d answers; could not tell which checkout serves it, so check before "
-                      "trusting what the lens sees" % port)
+                      "trusting what the screen check sees" % port)
         else:
             mine = owner == repo_root or owner.startswith(repo_root + os.sep)
             say(mine, "port %d is served from %s%s" % (port, owner, "" if mine else
-                ", not this checkout: the lens would review that build"))
+                ", not this checkout: the screen check would measure that build"))
     print("\n%s" % ("ready" if not blocked else "%d blocker(s): fix them or skip the browser half "
                                                   "and say so in the report" % len(blocked)))
     return 3 if blocked else 0
@@ -519,7 +519,7 @@ def main():
         return 0
 
     if not screens:
-        print("no screen files changed against %s, the browser lens has nothing to prove" % base_ref)
+        print("no screen files changed against %s, the screen check has nothing to prove" % base_ref)
         return 0
     print("base            %s" % base_ref)
     print("changed screens %d" % len(screens))

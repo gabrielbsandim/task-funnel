@@ -16,11 +16,14 @@ a document about what reviews of this repository look for, read it first.
 Report what makes the change wrong or untrustworthy: wrong behaviour for an input that
 can occur, a requirement of the spec that is not met, data, money or access that goes
 wrong, a failure nobody is told about, a test that would still pass if the behaviour
-broke, a sentence the change made false. Style, naming and "coverage could be broader"
-are not findings.
+broke, a sentence the change made false, wherever it stands (docs, help, policy, comments),
+a rule in the repository's guide that the change breaks, new code that repeats a helper the
+repository already has (name it), or a wrapper with one caller that adds no boundary. Style,
+naming and "coverage could be broader" are not findings.
 
 On a fix round the diff is the fix alone. Say for each earlier finding whether it is
-fixed, then report what the fix broke. A finding the user already settled stays settled.
+fixed, then report what the fix broke. A finding already refuted or settled stays settled, unless the code now
+contradicts it.
 
 Your last message is the report, most severe first, with no preamble:
 

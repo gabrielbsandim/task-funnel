@@ -184,7 +184,8 @@ def preflight_cases():
 
         def pre(browser):
             write(root, ".claude/funnel.config.json", json.dumps({"base": "main", "browser": browser}))
-            out = subprocess.run([SCRIPT, "--preflight"], cwd=root, capture_output=True, text=True)
+            out = subprocess.run([SCRIPT, "--preflight"], cwd=root, capture_output=True, text=True,
+                                 env={**os.environ, "HOME": root})
             return out.returncode, out.stdout
 
         code, out = pre({"enabled": False})

@@ -91,14 +91,17 @@ kit worktree add <issue, or 0> <slug> --kind <feature|bug|refactor|chore>
 It branches from the base and moves the issue to in progress.
 
 - **Risk**: first one test per criterion and per likely break, each failing for the reason
-  its criterion names. Then the code that makes them pass.
+  its criterion names. Then the code that makes them pass. A pure refactor pins today's
+  behaviour instead: its tests pass before and after.
+- **A committed test that has to change** is named in the report, with why.
 - **A bug** is fixed where it lives. Grep every caller of the function at fault first, fix
   the shared code once, and name each caller by `file:line` in the report.
 - **A screen**, any file under `.browser.screenGlobs`: read `screen.md`, beside this file,
   before the first line, and run `kit design` after the last.
 - **The least code that fully meets the spec**: what the repository has, then the platform,
   then an installed dependency, then new code with its test. Never cut validation at a trust
-  boundary, data-loss handling, security, accessibility or tests to get there.
+  boundary, data-loss handling, security, accessibility, tests or the repository's structure
+  to get there.
 
 `kit gate implement_first_pass`. When a screen changed, on the direct and risk lanes,
 `kit screens --probe` opens it in a real browser: fix what this change caused, look at every

@@ -96,7 +96,9 @@ if [ -n "$since" ]; then
   esac
 fi
 names="$(changed_paths)"
+left_out="$( ( NOISE=""; changed_paths ) | { grep -vxF -f <(printf '%s\n' "$names") || true; } | awk 'NF && ++n <= 5 {s = s (n > 1 ? ", " : "") $0} END {if (n > 5) s = s " and " n - 5 " more"; print s}')"
 if [ -z "$names" ]; then
+  [ -z "$left_out" ] || refuse "only lock or generated files changed ($left_out), so there is nothing to review: say in the report why they moved"
   [ -z "$since" ] || refuse "nothing changed in ${since:0:8}..HEAD, so there is no fix round to review"
   refuse "this branch has no committed diff against its base outside lock and generated files, so there is nothing to review"
 fi
@@ -152,6 +154,7 @@ printf 'lane     %s, round %s of %s%s\n' "$lane" "$round" "$cap" "${why:+   ($wh
 printf '\ndispatch %sfunnel-reviewer, once, with these lines verbatim:\n\n' "$agent"
 printf '  Worktree: %s\n' "$REPO_ROOT"
 printf '  Diff, without lock and generated files: %s (%s changed lines)\n' "$diff" "$lines"
+[ -z "$left_out" ] || printf '  Changed too, and left out of the diff: %s\n' "$left_out"
 guide="$("$CFG" get '.reviewGuide')"
 if [ -n "$guide" ]; then
   # An untracked guide is absent from a worktree, so the checkout that owns the config is next.

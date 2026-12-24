@@ -7,7 +7,8 @@ Read this before writing any file under `.browser.screenGlobs`, on every lane.
 1. **The sibling screen.** Open the nearest existing screen of the same kind (a list
    next to a list, a form next to a form) and copy its structure: layout, how it
    fetches, how it shows loading and errors, which components it uses.
-2. **The house components.** A `Button`, `EmptyState`, `Dialog` or table the repo
+2. **The house rules and components.** Read first what `kit config get '.browser.uxDocs[]?'`
+   names. A `Button`, `EmptyState`, `Dialog` or table the repo
    already has is used, never re-drawn. A new screen that builds its own button is two
    buttons the next change has to keep in step.
 3. **The tokens.** Colors, spacing, radius, type and motion come from the repo's
@@ -64,7 +65,8 @@ scroll (at 320px too), targets under 24px, controls with no name, focus nobody c
 requests, and what the screen does while its data is pending, failing and empty. What it
 measures is a fact, so fix it when this change caused it. What it cannot measure is why you
 open the shots with Read, the smallest width first: is the main action where a person looks,
-does it look like the sibling screen, would somebody who never saw it know what to do next.
+would somebody who never saw it know what to do next. Shoot the sibling too, with `--route`,
+and compare: does it look like the same app, do the words match the ones the app already uses.
 
 ## Then use it once
 

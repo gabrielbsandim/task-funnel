@@ -58,6 +58,7 @@ VERDICTS = [
     ("a good config", {}, 0, "\nok"),
     ("an unknown key", {"gate": {}}, 1, "unknown key(s): gate"),
     ("a retired key", {"lenses": {}}, 0, "retired  lenses"),
+    ("retired lenses", {"lenses": {}}, 0, "move the documents it names into reviewGuide"),
     ("a retired part", {"lanes": {"risk": {"effort": "deep"}}}, 0, "retired  lanes.risk.effort"),
     ("a base with no remote", {"base": "trunk"}, 1, "base     origin/trunk does not exist"),
     ("a document that is missing", {"docs": {"pipeline": "docs/no.md"}}, 1, "docs/no.md missing"),

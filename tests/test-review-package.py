@@ -81,6 +81,7 @@ try:
     commit(root, "lock", files={"package-lock.json": "{}\n", "src/generated/client.ts": "export {}\n"})
     code, out, err = plan(root)
     check("1 lock and generated files alone are refused", code == 3 and "nothing to review" in err, out + err)
+    check("1 the refusal names the files that moved", "package-lock.json, src/generated/client.ts" in err, out + err)
     for bad in ("standard", "--dispatches", "--since"):
         code, out, err = plan(root, bad)
         check(f"1 {bad} alone is a usage error", code == 1, f"{code} {out}{err}")
@@ -99,6 +100,8 @@ try:
     check("2 a name that only ends like a lock file stays", "kept" in diff, diff[:400])
     check("2 lock, generated and marked files are out",
           not any(word in diff for word in ("yarn.lock", "package-lock", "pnpm-lock", "go.sum", "generated/client", "vendored =", "vendored2")), diff[:600])
+    left = next((line for line in out.splitlines() if "left out of the diff" in line), "")
+    check("2 the dispatch names what the diff leaves out", "go.sum" in left and left.endswith("and 2 more") and "src/a.ts" not in left, out)
     check("2 the count is of changed lines, not of headers", "(5 changed lines)" in out, out)
     check("2 the request and the whole spec go with it", "the request as the user wrote it and the whole spec" in out, out)
     check("2 the review guide travels as an absolute path", os.path.join(root, "docs/review.md") in out, out)

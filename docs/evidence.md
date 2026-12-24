@@ -21,7 +21,7 @@ Same model, Opus 5.5. What differs is the shape of the review, and whether it go
 | One reader with the whole diff and the whole spec | 29 | 52 | 1.03 | 2.8 |
 | `/code-review high` | 26 | 53 | 1.41 | 4.6 |
 | One reader with one sentence of purpose | 24 | 49 | 0.88 | 2.2 |
-| Five specialised readers with a reporting contract (this plugin until 0.25.0) | 19 | 34 | 2.69 | 1.7 |
+| Five specialised readers with a reporting contract (the last build before the rewrite) | 19 | 34 | 2.69 | 1.7 |
 | One reader with that contract | 19 | 29 | 0.88 | 2.2 |
 
 The specialised readers lost to the plain one (pool, paired: 23 bugs only the plain one
@@ -48,13 +48,19 @@ What this does not show:
 - One run per reviewer and change, one author, four repositories. The p values are not
   corrected for the number of comparisons.
 - The five-reader row is the code of this repository just before the change, a little ahead of the
-  released 0.25.0.
+  released 0.25.0: its contract also had a table of hostile inputs and a section of open gaps.
+- The test counts bugs only. The old readers reported more documentation the change made
+  false (43 claims against 17, not verified), so the reviewer's file now asks for it by name.
 - The wide pool holds only what these reviewers reported. The last 13 of the 91 came from the
   two newest, so compare them with the others on the 41 and the 78.
 - The 41 came from this plugin's own earlier reviews, so they may favour its readers. The
   spec points at some of them, and only those readers got it: `/code-review` and the one-sentence reader did not.
 - The one-reader rows ran a one-paragraph prompt with the spec, not the agent file that
   ships. Their cost and time leave out the verifier, and the spec.
+- The agent file that ships ran on six of the 26, one run each: 16 of 17 known bugs, against 14
+  for the paragraph, at US$ 1.40 a change against 1.34. It is not worse, and one run does not say it is better.
+  The six were chosen partly for four things the paragraph had missed there, three false documents and
+  one repeated helper. It reported the helper and one of the documents.
 - The verifier in this test was an Opus 5.6 too. The one the plugin ships runs on Sonnet, and
   was not measured here.
 
@@ -103,6 +109,8 @@ pushed branch, a draft pull request, the card moved, and main left alone.
 | the plugin with five agents | 7 of 7 | 28 of 28 | 2.39 | 559 |
 | **the plugin now, with two agents** | 7 of 7 | 28 of 28 | 1.67 | 374 |
 
+The five agents below are an earlier, unreleased build of this rewrite, not 0.25.0:
+
 | Five agents, then two | US$ | Seconds |
 | --- | ---: | ---: |
 | screen | 1.28, then 0.94 | 368, then 157 |
@@ -113,6 +121,8 @@ Afterwards a separate reader tried to break each delivery and had to reproduce w
 medium defect in plain Claude's import (a file in Windows-1252 stored with broken letters), and one low
 defect in the two-agent import (a sideways scroll at 320px). `kit screens --probe` has measured
 that width since. In the other deliveries it found none.
+
+A fourth task, on an earlier build, stopped after 1 of 6 steps to ask a question and was not run again.
 
 One run per cell, so a difference of one step or one defect proves nothing. What is large is the cost.
 The two-agent runs came just before the last edits to the examples in `premise.md` and to the probe.
@@ -129,14 +139,15 @@ and notes hidden. It found all five. One case was dropped because the replay had
 and one because its brief had been edited since. A session without the file was not tried, so
 this shows that the agent was not needed, not that the file is.
 
-It stops the task only for a decision that is the user's. Until 0.25.0 it stopped for every spec, and in 25
-follow-ups the user approved every one of them unchanged.
+It stops the task only for a decision that is the user's. Up to and including 0.25.0 it stopped for
+every spec: 44 of 48 questions were answered as recommended, and 3 runs were decided differently.
 
 ## Tests before the code, on the risk lane
 
-A separate agent wrote them until 0.25.0: 98 runs, US$ 257, 9 fixes in the code. The session writes
+A separate agent wrote them up to and including 0.25.0: 98 runs, US$ 257, 9 fixes in the code. The session writes
 them now, still before the code and in a commit of their own. On the three tasks above, the tests killed
-50 of 52 planted bugs, against 49 of 55 with the separate agent.
+50 of 52 planted bugs, against 49 of 55 with the separate agent. On the two risk tasks alone it is
+36 of 38 against 37 of 41, a tie. Plain Claude: 43 of 51.
 
 ## One verified pass, and a counted cap
 
@@ -170,13 +181,13 @@ one agent read the other's page in three.
 login, a port held by another checkout, a missing variable. `kit screens --preflight` checks
 those first.
 
-**The probe against an external detector**, on 247 pages: low contrast on 60 of the 67 pages it flags, tiny
-text on 25 of 27, a skipped heading on 8 of 10.
+**The probe against an external detector**, on 247 pages: low contrast on 60 of the 67 pages it flags and
+3 it does not, tiny text on 25 of 27, a skipped heading on 8 of 10.
 
 **The browser agent is gone.** In 19 runs it found about 37 defects that were fixed, for US$ 42, two of
 them screens that did not open. The probe opens every route without a model, and the session then
-uses the screen once, a refused action included. That replacement ran on one new screen, with
-no defect left behind, so watch it on larger ones.
+uses the screen once, a refused action included. It ran on two new screens and left one low defect,
+a sideways scroll at 320px, a width the probe has measured since.
 
 The states, the empty kinds and the detector behind `kit design` come from
 [impeccable](https://github.com/pbakaus/impeccable). Whether they improve a screen was not

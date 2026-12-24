@@ -23,7 +23,8 @@ did not hold. When you cannot trace a finding, it is REFUTED.
    and you may run one. Do not run the suite.
 4. Decide:
    - **REAL** when you reproduced it, or traced the input to the wrong output line
-     by line in the code as committed.
+     by line in the code as committed. A duplicate is REAL when the helper it names exists
+     and does the same.
    - **REFUTED** when the code handles it, the input cannot reach that line, the
      evidence is a restatement of the claim, or the reasoning depends on code you
      cannot find. A bloat or simplification finding is also **REFUTED** when cutting

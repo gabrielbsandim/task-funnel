@@ -67,13 +67,14 @@ Four keys are worth your attention; the rest have workable defaults.
 
 `lanes.direct.maxRounds` is 1 and `maxRounds` is 2 unless you set them. `slices.all`
 replaces what the review diffs, which is the branch against its base by default. Lock
-files, `generated/` folders and files marked `linguist-generated` are always left out. A branch
+files, `generated/` folders and files marked `linguist-generated` are always left out, and
+`kit review` names the ones that changed. A branch
 once reviewed on the risk lane stays on it. In `risk.paths`, `*` crosses folders, so
 `src/billing/*` and `src/billing/**` mean the same.
 
 `kit config check` fails on a gate that does not exist, a base branch with no remote, a
 document the config names but the repo lacks, and a stage where one gate's command is another's, alone or plus a flag. It
-names the keys nothing reads any more (`lenses`, `effort`, `reviewModel`, `lane`,
+names the keys nothing reads any more (`lenses`, whose documents belong in `reviewGuide`, `effort`, `reviewModel`, `lane`,
 `maxParallelAgents`, `flaky`), which are accepted so that an old config stays valid.
 
 ## Commands
@@ -113,8 +114,8 @@ The reviewer's model was measured: [evidence.md](evidence.md).
 Each agent's model is the alias in its own file, so a new release of a model is used
 the day it arrives. The skill never writes a model into a dispatch. Every agent declares its
 `tools:`, because without the line it loads every tool schema the session has: 16,761 tokens in
-the reviewer's first request, against 5,834. Neither can dispatch
-another agent or write a file: the session checks the premise and writes the spec, the tests
+the reviewer's first request, against 5,834. Neither has an edit tool or can
+dispatch another agent: the session checks the premise and writes the spec, the tests
 and the code.
 
 ## Screens
@@ -144,15 +145,9 @@ server, and the keyboard alone, Escape while the request is in flight included.
   "appDir": "src/app",              // how an entry file becomes a URL
   "routeParams": { "id": "sup-1" }, // a real value per dynamic segment
   "viewports": [{ "name": "mobile", "width": 390, "height": 844 }],
-  "uxDocs": ["docs/frontend.md"]    // what an interface finding has to cite
+  "uxDocs": ["docs/frontend.md"]    // read before a screen is written
 }
 ```
-
-Two of those are not preferences:
-
-**An interface finding must cite something**: your frontend documents, a sibling
-screen the change did not touch, or something a person cannot do. Grounded in none
-of the three it is an opinion.
 
 **Credentials are environment variable names, never values.** An `auth` object
 with `userEnv` and `passEnv` names the variables that hold a test login for the
@@ -176,7 +171,7 @@ In progress is written by `kit worktree add` itself, the first
 instant at which another cycle must not pick the task up, and it **assigns** the
 issue if it has no assignee, because a card in progress with no owner is the same
 stale claim the column exists to prevent. In review is written once the pull
-request URL exists. Never done: the funnel does not merge.
+request URL exists. Never done: nothing is merged unless you ask.
 
 ## Hooks
 

@@ -180,6 +180,9 @@ case "$cmd" in
     retired="$(merged | jq -r --argjson old "$RETIRED_KEYS" --argjson parts "$RETIRED_PARTS" '
       . as $c | [(keys[] | select(IN($old[]))), ($parts[] | select(. as $p | try ($c | getpath($p / ".")) catch null | . != null))] | join(" ")')"
     [ -n "$retired" ] && printf 'retired  %s: nothing reads these any more, delete them\n' "$retired"
+    case " $retired " in *" lenses "*)
+      printf 'lenses   move the documents it names into reviewGuide before you delete it\n' ;;
+    esac
     unknown="$(merged | jq -r --argjson known "$KNOWN_KEYS" --argjson old "$RETIRED_KEYS" 'keys - $known - $old | .[]')"
     if [ -n "$unknown" ]; then
       printf 'unknown key(s): %s\n' "$(printf '%s' "$unknown" | tr '\n' ' ')" >&2
@@ -319,7 +322,7 @@ case "$cmd" in
       done < <(merged | jq -r '.stages // {} | keys[]')
     fi
 
-    # The browser lens, and the one check here that is not about the lens working:
+    # The one check here that is not about the browser working:
     # Playwright MCP writes a snapshot and a console log per navigation into
     # artifactsDir. `kit gate` keys its receipts on a working-tree SHA computed
     # with `git add -A`, which sees untracked files, so an artifactsDir this repo

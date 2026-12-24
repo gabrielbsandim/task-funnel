@@ -470,7 +470,7 @@
           "items": {
             "type": "string"
           },
-          "description": "This repo's frontend and design documents. An interface finding cites them, so it is a deviation from the repo rather than a preference."
+          "description": "This repo's frontend and design documents. The task reads them before it writes a screen."
         }
       }
     },
