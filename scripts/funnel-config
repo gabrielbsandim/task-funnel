@@ -6,7 +6,6 @@
 #   funnel-config                 merged config as JSON
 #   funnel-config get <jq-path>   one resolved value, e.g. get .gates.test.cmd
 #   funnel-config gates <stage>   gate names for a stage, one per line
-#   funnel-config lens <name>     the lens object, resolved
 #   funnel-config init            write .claude/funnel.config.json from the template
 #   funnel-config check           validate the config against this repo
 #
@@ -32,7 +31,7 @@ command -v jq >/dev/null || die "funnel-config needs jq"
 
 # Defaults exist so a repo with no config still runs the funnel. They are
 # deliberately thin: a wrong guess must fail loudly at the gate rather than
-# quietly review the wrong slice.
+# quietly pass the wrong command.
 detect_pm() {
   [ -f "$REPO_ROOT/pnpm-lock.yaml" ] && { echo pnpm; return; }
   [ -f "$REPO_ROOT/yarn.lock" ] && { echo yarn; return; }
@@ -79,24 +78,16 @@ defaults_json() {
         tests: ["test"],
         ship:  ["lint","types","test"]
       },
-      slices: { src: "{base}...HEAD", all: "{base}...HEAD" },
-      lenses: { correctness: { slice: "src", docs: [] } },
-      effort: { light: ["correctness"], standard: ["correctness"], deep: ["correctness"] },
-      lane: "full",
-      lanes: { direct: { effort: "light", maxRounds: 1 }, risk: { effort: "deep" } },
+      lanes: { direct: { maxRounds: 1 } },
       maxRounds: 2,
-      ledger: true,
-      maxParallelAgents: 3,
       # 1 is strictly serial, which is what every version before this did. A repo
       # raises it after checking that its gates do not write over each other.
       gateJobs: 1,
-      flaky: [],
-      # Off by default and deliberately so: a browser lens pointed at a dev
-      # server that does not exist fails on first use, and a lens that fails on
-      # first use is a lens the next task turns off.
+      # Off by default: pointed at a dev server that does not exist, it fails on
+      # first use, and the next task turns it off.
       browser: {
         enabled: false, artifactsDir: ".playwright-mcp", appDir: "src/app",
-        maxRoutes: 6, efforts: ["standard","deep"],
+        maxRoutes: 6,
         viewports: [
           { name: "mobile",  width: 390,  height: 844 },
           { name: "desktop", width: 1440, height: 900 }
@@ -106,24 +97,17 @@ defaults_json() {
     }'
 }
 
-# The lite lane is a layer between the defaults and the repo: it changes what a repo
-# gets when it says nothing, and a repo that names a value still wins.
-LITE_PROFILE='{"maxRounds": 1, "ledger": false, "browser": {"enabled": false}}'
-
 merged() {
   local d
   d="$(defaults_json)"
   if [ -f "$CONFIG_PATH" ]; then
     jq -e . "$CONFIG_PATH" >/dev/null 2>&1 || die "$CONFIG_PATH is not valid JSON"
-    if [ "$(jq -r '.lane // "full"' "$CONFIG_PATH")" = lite ]; then
-      d="$(jq -n --argjson d "$d" --argjson p "$LITE_PROFILE" '$d * $p')"
-    fi
     # Shallow-merge per top-level key, then deep-merge the object-valued ones.
     # A repo that names three gates gets three gates, not three plus the guesses:
-    # for gates, stages, slices, lenses and effort the repo value replaces the
-    # default outright. Anything else merges, so `base` alone is a valid config.
+    # for gates, stages and slices the repo value replaces the default outright.
+    # Anything else merges, so `base` alone is a valid config.
     jq -s '
-      def replace_keys: ["gates","stages","slices","lenses","effort","flaky"];
+      def replace_keys: ["gates","stages","slices"];
       .[0] as $d | .[1] as $r
       | ($d * ($r | with_entries(select(.key | IN(replace_keys[]) | not))))
       + ($r | with_entries(select(.key | IN(replace_keys[]))))
@@ -149,7 +133,10 @@ resolve() {
     subst'
 }
 
-KNOWN_KEYS='["$schema","base","docs","branch","worktree","gates","stages","slices","lenses","effort","reviewModel","lane","risk","lanes","reviewGuide","prices","maxRounds","ledger","maxParallelAgents","gateJobs","flaky","browser","board","prBody","comments","ui"]'
+KNOWN_KEYS='["$schema","base","docs","branch","worktree","gates","stages","slices","risk","lanes","reviewGuide","prices","maxRounds","ledger","gateJobs","browser","consult","board","prBody","comments","ui"]'
+# Repositories still carry these, and a config that worked yesterday must not fail today.
+RETIRED_KEYS='["flaky","lenses","effort","reviewModel","lane","maxParallelAgents"]'
+RETIRED_PARTS='["risk.lenses","browser.efforts","lanes.direct.effort","lanes.risk.effort","slices.src","slices.tests","slices.surfaces"]'
 
 cmd="${1:-print}"
 case "$cmd" in
@@ -167,12 +154,6 @@ case "$cmd" in
   gates)
     [ $# -ge 2 ] || die "usage: funnel-config gates <stage>"
     merged | resolve | jq -r --arg s "$2" '.stages[$s][]? // empty'
-    ;;
-
-  lens)
-    [ $# -ge 2 ] || die "usage: funnel-config lens <name>"
-    merged | resolve | jq -e --arg l "$2" '.lenses[$l]' \
-      || die "no lens \"$2\" in the config; funnel-config get .lenses lists them"
     ;;
 
   path) printf '%s\n' "$CONFIG_PATH" ;;
@@ -196,7 +177,13 @@ case "$cmd" in
     else
       printf 'config   none, using defaults (%s, base %s)\n' "$(detect_pm)" "$(detect_base)"
     fi
-    unknown="$(merged | jq -r --argjson known "$KNOWN_KEYS" 'keys - $known | .[]')"
+    retired="$(merged | jq -r --argjson old "$RETIRED_KEYS" --argjson parts "$RETIRED_PARTS" '
+      . as $c | [(keys[] | select(IN($old[]))), ($parts[] | select(. as $p | try ($c | getpath($p / ".")) catch null | . != null))] | join(" ")')"
+    [ -n "$retired" ] && printf 'retired  %s: nothing reads these any more, delete them\n' "$retired"
+    case " $retired " in *" lenses "*)
+      printf 'lenses   move the documents it names into reviewGuide before you delete it\n' ;;
+    esac
+    unknown="$(merged | jq -r --argjson known "$KNOWN_KEYS" --argjson old "$RETIRED_KEYS" 'keys - $known - $old | .[]')"
     if [ -n "$unknown" ]; then
       printf 'unknown key(s): %s\n' "$(printf '%s' "$unknown" | tr '\n' ' ')" >&2
       status=1
@@ -214,72 +201,19 @@ case "$cmd" in
       [ -z "$doc" ] && continue
       if [ -f "$REPO_ROOT/$doc" ]; then
         printf 'doc      %s ok\n' "$doc"
+      elif [ "$doc" = AGENTS.md ] && ! jq -e '.docs.entry' "$CONFIG_PATH" >/dev/null 2>&1; then
+        printf 'doc      no AGENTS.md, the default docs.entry\n'
       else
         printf 'doc      %s missing\n' "$doc" >&2
         status=1
       fi
     done < <(merged | jq -r '(.docs // {}) | to_entries[] | .value')
 
-    # Every lens must name a slice that exists, or its dispatch reviews nothing.
-    while IFS= read -r pair; do
-      lens="${pair%% *}"; slice="${pair##* }"
-      if [ "$(merged | jq -r --arg s "$slice" '.slices[$s] // "MISSING"')" = MISSING ]; then
-        printf 'lens     %s points at slice "%s", which is not defined\n' "$lens" "$slice" >&2
-        status=1
-      fi
-    done < <(merged | jq -r '.lenses // {} | to_entries[] | "\(.key) \(.value.slice // "all")"')
-
-    # Every effort level must name lenses that exist.
-    while IFS= read -r pair; do
-      level="${pair%% *}"; lens="${pair##* }"
-      if [ "$(merged | jq -r --arg l "$lens" '.lenses[$l] // "MISSING"')" = MISSING ]; then
-        printf 'effort   %s names lens "%s", which is not defined\n' "$level" "$lens" >&2
-        status=1
-      fi
-    done < <(merged | jq -r '.effort // {} | to_entries[] | .key as $k | .value[] | "\($k) \(.)"')
-
-    lane="$(merged | jq -r '.lane // "full"')"
-    case "$lane" in
-      full) ;;
-      lite)
-        printf 'lane     lite: one reviewer, %s round(s), ledger %s\n' \
-          "$(merged | jq -r .maxRounds)" "$(merged | jq -r 'if .ledger then "on" else "off" end')"
-        # One reviewer means one slice per level. Lenses spread over two slices are two
-        # dispatches, which is the full lane's cost under the lite lane's name.
-        while IFS= read -r level; do
-          [ -z "$level" ] && continue
-          n="$(merged | jq -r --arg l "$level" '[.effort[$l][] as $x | .lenses[$x] | select(.readsOutsideDiff != true) | .slice] | unique | length')"
-          if [ "$n" -gt 1 ]; then
-            printf 'lane     lite, but effort %s spreads its lenses over %s slices, so it dispatches %s reviewers\n' "$level" "$n" "$n" >&2
-            status=1
-          fi
-        done < <(merged | jq -r '.effort // {} | keys[]')
-        ;;
-      *) printf 'lane     must be "full" or "lite", got "%s"\n' "$lane" >&2; status=1 ;;
-    esac
-
-    # A lane names an effort level, and a level nobody defined reviews nothing.
-    while IFS= read -r pair; do
-      lane="${pair%% *}"; level="${pair##* }"
-      if [ "$(merged | jq -r --arg l "$level" '.effort[$l] // "MISSING"')" = MISSING ]; then
-        printf 'lanes    %s uses effort "%s", which is not defined\n' "$lane" "$level" >&2
-        status=1
-      fi
-    done < <(merged | jq -r '.lanes // {} | to_entries[] | "\(.key) \(.value.effort // "light")"')
-
     guide="$(merged | jq -r '.reviewGuide // empty')"
     if [ -n "$guide" ] && [ ! -f "$REPO_ROOT/$guide" ] && [ ! -f "$(dirname "$(dirname "$CONFIG_PATH")")/$guide" ]; then
       printf 'guide    %s missing\n' "$guide" >&2
       status=1
     fi
-
-    while IFS= read -r lens; do
-      [ -z "$lens" ] && continue
-      if [ "$(merged | jq -r --arg l "$lens" '.lenses[$l] // "MISSING"')" = MISSING ]; then
-        printf 'risk     names lens "%s", which is not defined\n' "$lens" >&2
-        status=1
-      fi
-    done < <(merged | jq -r '.risk.lenses[]? // empty')
 
     # Every stage must name gates that exist.
     while IFS= read -r pair; do
@@ -290,10 +224,8 @@ case "$cmd" in
       fi
     done < <(merged | jq -r '.stages // {} | to_entries[] | .key as $k | .value[] | "\($k) \(.)"')
 
-    # A slice whose paths do not exist produces an empty diff, and an empty diff reads
-    # downstream as "nothing to review". That is the one validation failure that reports
-    # itself as success, so it gets checked here rather than discovered by a clean review
-    # of a change nobody looked at.
+    # A slice whose paths do not exist produces an empty diff, which reads downstream as
+    # "nothing to review" about a change nobody looked at.
     while IFS= read -r line; do
       name="${line%%|*}"; spec="${line#*|}"
       case "$spec" in *" -- "*) paths="${spec#* -- }" ;; *) continue ;; esac
@@ -310,15 +242,7 @@ case "$cmd" in
           status=1
         fi
       done
-    done < <(merged | resolve | jq -r '.slices // {} | to_entries[] | "\(.key)|\(.value)"')
-
-    while IFS= read -r target; do
-      [ -z "$target" ] && continue
-      [ -e "$REPO_ROOT/$target" ] || {
-        printf 'lens     claims grepTargets names "%s", which does not exist\n' "$target" >&2
-        status=1
-      }
-    done < <(merged | jq -r '.lenses.claims.grepTargets[]? // empty')
+    done < <(merged | resolve | jq -r '.slices.all // empty | "all|\(.)"')
 
     while IFS=$'\t' read -r g cg; do
       [ -z "$g" ] && continue
@@ -370,6 +294,10 @@ case "$cmd" in
           cb="$(expand_script "$(merged | resolve | jq -r --arg g "$b" '.gates[$g].cmd // ""')")"
           { [ -z "$ca" ] || [ -z "$cb" ]; } && continue
           case "$cb" in
+            "$ca")
+              [[ "$a" < "$b" ]] || continue
+              printf 'stage    %s runs "%s" and "%s", which are the same command\n' "$stage" "$a" "$b" >&2
+              status=1 ;;
             "$ca "*)
               printf 'stage    %s runs "%s" and then "%s", which expands to the first command plus a flag ("%s" then "%s"), so the stage pays for that work twice\n' \
                 "$stage" "$a" "$b" "$ca" "$cb" >&2
@@ -394,14 +322,14 @@ case "$cmd" in
       done < <(merged | jq -r '.stages // {} | keys[]')
     fi
 
-    # The browser lens, and the one check here that is not about the lens working:
+    # The one check here that is not about the browser working:
     # Playwright MCP writes a snapshot and a console log per navigation into
     # artifactsDir. `kit gate` keys its receipts on a working-tree SHA computed
     # with `git add -A`, which sees untracked files, so an artifactsDir this repo
     # does not ignore makes every gate after the first navigation re-run from
     # scratch. That reads as slowness, never as a misconfiguration.
     artifacts="$(merged | jq -r '.browser.artifactsDir // empty')"
-    if [ -n "$artifacts" ]; then
+    if [ -n "$artifacts" ] && [ "$(merged | jq -r '.browser.enabled')" = true ]; then
       if git -C "$REPO_ROOT" check-ignore -q "$artifacts/" 2>/dev/null; then
         printf 'browser  %s ignored by git, so gate receipts survive a navigation\n' "$artifacts"
       else
@@ -439,13 +367,6 @@ case "$cmd" in
             status=1 ;;
         esac
       done < <(merged | jq -r '(.browser.auth // {}) | to_entries[] | select(.key | endswith("Env")) | "\(.key)=\(.value)"')
-      while IFS= read -r level; do
-        [ -z "$level" ] && continue
-        if [ "$(merged | jq -r --arg l "$level" '.effort[$l] // "MISSING"')" = MISSING ]; then
-          printf 'browser  efforts names "%s", which is not an effort level, so the screen lenses never run\n' "$level" >&2
-          status=1
-        fi
-      done < <(merged | jq -r '.browser.efforts // [] | .[]')
       routes_ok=1
       while IFS= read -r r; do
         [ -z "$r" ] && continue
@@ -456,12 +377,14 @@ case "$cmd" in
         "$(merged | jq -r '.browser.baseUrl // "no baseUrl"')" \
         "$(merged | jq -r '.browser.maxRoutes // 6')"
     else
-      printf 'browser  disabled, the review skips the screen lenses\n'
+      printf 'browser  disabled, the review skips the screens\n'
     fi
 
     board="$(merged | jq -r '.board // empty')"
-    if [ -n "$board" ] && [ -f "$REPO_ROOT/$board" ]; then
-      printf 'board    %s (%s)\n' "$board" "$(jq -r '.provider' "$REPO_ROOT/$board")"
+    # The same place board-move reads it from: the checkout that owns the config.
+    case "$board" in ""|/*) board_file="$board" ;; *) board_file="$(dirname "$(dirname "$CONFIG_PATH")")/$board" ;; esac
+    if [ -n "$board" ] && [ -f "$board_file" ]; then
+      printf 'board    %s (%s)\n' "$board" "$(jq -r '.provider' "$board_file")"
     else
       printf 'board    not configured, the funnel will skip board moves\n'
     fi
@@ -470,5 +393,5 @@ case "$cmd" in
     exit $status
     ;;
 
-  *) die "unknown command: $cmd (print|get|gates|lens|path|root|init|check)" ;;
+  *) die "unknown command: $cmd (print|get|gates|path|root|init|check)" ;;
 esac

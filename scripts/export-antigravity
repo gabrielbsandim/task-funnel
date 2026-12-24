@@ -171,18 +171,13 @@ def convert_agent(text, path):
     lines.append("hidden: true")
     lines.append(f"inheritMcp: {'true' if inherit_mcp else 'false'}")
     lines.append("---")
-    return "\n".join(lines) + "\n" + body, name, model
+    return "\n".join(lines) + "\n" + body, name
 
 
-def adapt_skill_markdown(text, agent_models):
+def adapt_skill_markdown(text, agent_names):
     text = text.replace('"${CLAUDE_PLUGIN_ROOT}/scripts/kit"', f'"{INSTALLED_KIT}"')
     text = text.replace("${CLAUDE_PLUGIN_ROOT}/scripts/kit", INSTALLED_KIT)
-    for agent_name, agy_model in agent_models.items():
-        text = re.sub(
-            rf"(\|\s*)`task-funnel:{re.escape(agent_name)}`(\s*\|\s*)\S+(\s*\|)",
-            rf"\1`{agent_name}`\2{agy_model}\3",
-            text,
-        )
+    for agent_name in agent_names:
         text = text.replace(f"`task-funnel:{agent_name}`", f"`{agent_name}`")
     return text
 
@@ -291,10 +286,10 @@ def build_bundle(root, dest):
         if os.path.isfile(sp):
             shutil.copy2(sp, os.path.join(dest, top_file))
 
-    agent_models = {}
+    agent_names = []
     for agent_path in sorted(glob.glob(os.path.join(root, "agents", "*.md"))):
-        converted, agent_name, agy_model = convert_agent(read(agent_path), agent_path)
-        agent_models[agent_name] = agy_model
+        converted, agent_name = convert_agent(read(agent_path), agent_path)
+        agent_names.append(agent_name)
         write(os.path.join(dest, "agents", os.path.basename(agent_path)), converted)
 
     skills_src = os.path.join(root, "skills")
@@ -304,7 +299,7 @@ def build_bundle(root, dest):
             for fname in filenames:
                 if fname.endswith(".md"):
                     md_path = os.path.join(dirpath, fname)
-                    write(md_path, adapt_skill_markdown(read(md_path), agent_models))
+                    write(md_path, adapt_skill_markdown(read(md_path), agent_names))
 
     setup_cmd = os.path.join(root, "commands", "setup.md")
     setup_skill = os.path.join(dest, "skills", "setup", "SKILL.md")

@@ -7,7 +7,7 @@ Claude Code reads this frontmatter with a lenient parser, so an unquoted
 description containing a colon and a space loads fine and nothing says otherwise.
 A strict parser refuses it: a plain YAML scalar cannot contain ": ". Measured on
 2026-08-23, five of this plugin's own files were in that state, four found by
-`npx agnix` and the fifth, commands/backlog.md, only by PyYAML. Every one of them
+`npx agnix` and the fifth, a command file, only by PyYAML. Every one of them
 had a description written as prose with a colon in it.
 
 That matters the moment anything other than Claude Code reads these files: a
@@ -34,7 +34,6 @@ KINDS = [
     ("agents/*.md", {"name", "description"}),
     ("skills/*/SKILL.md", {"name", "description"}),
     ("commands/*.md", {"description"}),
-    ("output-styles/*.md", {"name", "description"}),
 ]
 PASS = []
 FAIL = []
@@ -78,12 +77,8 @@ for pattern, required in KINDS:
                   isinstance(mt, int) and not isinstance(mt, bool) and mt > 0,
                   "got %r" % (mt,))
 
-# The funnel agents declare their model in frontmatter, and the task skill prints
-# the same value in a column so that a dispatch never has to guess it. Two places
-# holding one value is exactly the drift this file exists for, and this one costs
-# money when it drifts: measured over thirteen days, 101 of 625 dispatches carried
-# a `model` the orchestrator wrote itself, ten of them overriding the test writer's
-# `sonnet` with Opus at 3.6 times the cost per execution.
+# Each funnel agent declares its model, and the skill never writes one into a dispatch:
+# over thirteen days, 101 of 625 dispatches carried a `model` the orchestrator chose.
 skill = os.path.join(ROOT, "skills/task/SKILL.md")
 if os.path.exists(skill):
     body = open(skill, encoding="utf8").read()
@@ -93,16 +88,6 @@ if os.path.exists(skill):
         declared = (yaml.safe_load(block.group(1)) or {}).get("model") if block else None
         check("agents/%s.md declares a model" % name, bool(declared),
               "no model key: the dispatch has nothing to read it from")
-        if not declared:
-            continue
-        row = re.search(r"^\|.*`task-funnel:%s`\s*\|\s*(\S+)\s*\|" % re.escape(name),
-                        body, re.M)
-        check("SKILL.md lists %s" % name, bool(row),
-              "the agent table has no row for it")
-        if row:
-            check("SKILL.md agrees that %s is %s" % (name, declared),
-                  row.group(1) == declared,
-                  "frontmatter says %r, the table says %r" % (declared, row.group(1)))
     # An agent without `tools:` loads every tool schema the session has, MCP ones
     # included: measured, the reviewer's first request was 54.5k tokens against 24.2k.
     for path in sorted(glob.glob(os.path.join(ROOT, "agents/funnel-*.md"))):
@@ -115,14 +100,14 @@ if os.path.exists(skill):
         check("agents/%s.md cannot dispatch or invoke a skill" % name,
               not granted & {"Agent", "Task", "Skill"},
               "granted %s" % ", ".join(sorted(granted & {"Agent", "Task", "Skill"})))
-        check("agents/%s.md writes only if it is the test writer" % name,
-              name == "funnel-test-writer" or not granted & {"Write", "Edit", "NotebookEdit"},
+        check("agents/%s.md cannot write" % name,
+              not granted & {"Write", "Edit", "NotebookEdit"},
               "a reader agent was granted %s" % ", ".join(sorted(granted & {"Write", "Edit"})))
     # Whitespace-normalised and case-folded: the rule is a wrapped paragraph, so a
     # line break inside the sentence is not the rule going missing, and neither is
     # the sentence being reflowed to start with it.
     check("SKILL.md forbids a hand-written model",
-          "never write a `model` field into a dispatch" in " ".join(body.split()).lower(),
+          "never write a `model` into a dispatch" in " ".join(body.split()).lower(),
           "the rule that keeps the frontmatter binding is gone")
 
 print("\n%d ok, %d failed" % (len(PASS), len(FAIL)))

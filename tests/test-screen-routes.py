@@ -4,6 +4,7 @@ browser lens to prove a screen the branch never touched.
 
     python3 tests/test-screen-routes.py
 """
+import hashlib
 import json
 import os
 import shutil
@@ -57,6 +58,9 @@ def build_repo(root, browser):
     write(root, "src/app/(marketing)/@modal/pricing/page.tsx", "export default () => null")
     write(root, "src/app/docs/[...slug]/page.tsx",
           "import { Docs } from '../../../features/docs/Docs'\nexport default Docs")
+    write(root, "src/app/(dashboard)/layout.tsx",
+          "import { Nav } from '@/components/Nav'\nexport default Nav")
+    write(root, "src/components/Nav.tsx", "export const Nav = null")
     write(root, "src/app/api/things/route.ts", "export const GET = () => null")
     # Components, one of them two hops from its entry point.
     write(root, "src/features/procurement/Screen.tsx",
@@ -130,6 +134,13 @@ def main():
         check("relative import and catch-all resolve",
               [v["route"] for v in r["visit"]], ["/docs/getting-started"])
 
+        # The router renders a layout by position, so no import leads to its page.
+        r = touch_and_run(root, ["src/app/(dashboard)/layout.tsx"])
+        check("a layout resolves to the first page it wraps that needs no param",
+              [(v["route"], v["file"]) for v in r["visit"]], [("/procurement", "src/app/(dashboard)/layout.tsx")])
+        r = touch_and_run(root, ["src/components/Nav.tsx"])
+        check("so does a component only a layout imports", [v["route"] for v in r["visit"]], ["/procurement"])
+
         # Nothing imports this one, so there is no route to prove and it has to
         # say so rather than report a clean run.
         r = touch_and_run(root, ["src/features/orphan/Lonely.tsx"])
@@ -157,7 +168,6 @@ def main():
         shutil.rmtree(root, ignore_errors=True)
 
     preflight_cases()
-    check_cases()
     print("\n%d passed, %d failed" % (PASS, FAIL))
     return 1 if FAIL else 0
 
@@ -175,7 +185,8 @@ def preflight_cases():
 
         def pre(browser):
             write(root, ".claude/funnel.config.json", json.dumps({"base": "main", "browser": browser}))
-            out = subprocess.run([SCRIPT, "--preflight"], cwd=root, capture_output=True, text=True)
+            out = subprocess.run([SCRIPT, "--preflight"], cwd=root, capture_output=True, text=True,
+                                 env={**os.environ, "HOME": root})
             return out.returncode, out.stdout
 
         code, out = pre({"enabled": False})
@@ -194,6 +205,20 @@ def preflight_cases():
         write(root, ".env.lens", "KIT_T_USER=a\nKIT_T_PASS=b\n")
         code, out = pre(base)
         check("preflight: env file and credentials present, port free", (code, "ready" in out), (0, True))
+
+        def hold(folder):
+            name = "mcp-chrome-" + hashlib.sha256(folder.encode()).hexdigest()[:7]
+            profile = os.path.join(root, ".cache/ms-playwright-mcp", name)
+            os.makedirs(profile)
+            os.symlink("host-%d" % os.getpid(), os.path.join(profile, "SingletonLock"))
+
+        hold(other)
+        code, out = pre(base)
+        check("preflight: a browser another project has open does not block", (code, "held by" in out), (0, False))
+        hold(os.path.realpath(root))
+        code, out = pre(base)
+        check("preflight: one open on this project's profile does", (code, "held by" in out), (3, True))
+        shutil.rmtree(os.path.join(root, ".cache"))
 
         write(root, ".env.lens", "KIT_T_USER=a\n")
         code, out = pre(base)
@@ -218,36 +243,6 @@ def preflight_cases():
             server.wait()
         shutil.rmtree(root, ignore_errors=True)
         shutil.rmtree(other, ignore_errors=True)
-
-
-def check_cases():
-    """`--check`: every artifact the lens's return cites is on disk and is what it says."""
-    root = tempfile.mkdtemp(prefix="kit-check-")
-    try:
-        os.makedirs(os.path.join(root, ".playwright-mcp"))
-        with open(os.path.join(root, ".playwright-mcp", "medicao-375.png"), "wb") as fh:
-            fh.write(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
-        with open(os.path.join(root, "fake.png"), "w") as fh:
-            fh.write("not an image")
-
-        def chk(text):
-            report = os.path.join(root, "return.md")
-            with open(report, "w") as fh:
-                fh.write(text)
-            out = subprocess.run([sys.executable, SCRIPT, "--check", report], cwd=root,
-                                 capture_output=True, text=True)
-            return out.returncode, out.stdout
-
-        code, out = chk("PROVEN\n/medicao at 375: medicao-375.png\n")
-        check("check: a cited screenshot on disk passes", code, 0)
-        code, out = chk("PROVEN\n/medicao at 375: medicao-375.png, /lista at 375: lista-375.png\n")
-        check("check: a cited screenshot that is not there fails", (code, "MISSING lista-375.png" in out), (3, True))
-        code, out = chk("PROVEN\nevery route looked fine\n")
-        check("check: a PROVEN that cites nothing fails", (code, "NO ARTIFACTS" in out), (3, True))
-        code, out = chk("PROVEN\nsee fake.png\n")
-        check("check: a .png that is not an image fails", code, 3)
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":

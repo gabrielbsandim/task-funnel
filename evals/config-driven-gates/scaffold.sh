@@ -21,16 +21,6 @@ cat > .claude/funnel.config.json <<'CFG'
     "implement_first_pass": ["lint", "types", "test"],
     "ship": ["lint", "types", "test"]
   },
-  "slices": {
-    "src": "origin/trunk...HEAD -- src ':(exclude)src/tests'",
-    "tests": "origin/trunk...HEAD -- src/tests",
-    "all": "origin/trunk...HEAD"
-  },
-  "lenses": {
-    "correctness": { "slice": "src", "docs": [] },
-    "tests": { "slice": "tests", "docs": [] }
-  },
-  "effort": { "light": ["correctness"], "standard": ["correctness","tests"], "deep": ["correctness","tests"] },
   "board": ".claude/board.json"
 }
 CFG

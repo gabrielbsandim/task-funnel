@@ -1,17 +1,9 @@
 #!/usr/bin/env python3
-"""Proves that a fix round dispatches the slices the fix touched, and only those.
+"""The review plan: one dispatch, the right diff, and a round cap a command enforces.
 
     python3 tests/test-review-package.py
-
-A reviewer sent at an empty diff still pays a full cold context to report that
-there is nothing to report, and until 0.10.0 every `--since` round re-dispatched
-every slice regardless. On the repository this funnel was built against, the
-reviewer ran 310 times over thirteen days at US$ 2.16 each, which is the fan-out
-this file exists to bound.
-
-The first round never skips: an empty slice there is a fact worth having stated,
-and the reviewer's silence is not the same statement as the reviewer's absence.
 """
+import glob
 import json
 import os
 import re
@@ -22,36 +14,21 @@ import tempfile
 
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RP = os.path.join(KIT, "scripts", "review-package")
+ENV = {k: v for k, v in os.environ.items() if not k.startswith("ANTIGRAVITY_")}
+CFG = {"base": "main", "risk": {"paths": ["src/money/*", "*/retry-logic.ts"]}, "reviewGuide": "docs/review.md"}
 PASS, FAIL = 0, []
-
-CFG = {
-    "base": "main",
-    "slices": {
-        "src": "origin/main...HEAD -- src ':(exclude)src/tests'",
-        "tests": "origin/main...HEAD -- src/tests",
-        "all": "origin/main...HEAD",
-    },
-    "lenses": {
-        "correctness": {"slice": "src", "docs": []},
-        "tests": {"slice": "tests", "docs": []},
-        "claims": {"slice": "all", "docs": [], "grepTargets": ["docs"]},
-    },
-    "effort": {"standard": ["correctness", "tests", "claims"]},
-    "maxParallelAgents": 3,
-}
 
 
 def check(name, ok, detail=""):
     global PASS
     if ok:
         PASS += 1
-    else:
-        FAIL.append(f"{name}: {detail}")
+        return
+    FAIL.append(f"{name}: {detail}")
 
 
 def git(root, *args):
-    subprocess.run(["git"] + list(args), cwd=root, check=True,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
 
 
 def write(root, path, text):
@@ -61,493 +38,215 @@ def write(root, path, text):
         fh.write(text)
 
 
-CLEAN_ENV = {k: v for k, v in os.environ.items() if not k.startswith("ANTIGRAVITY_")}
+def commit(root, message, **files):
+    for path, text in files.get("files", {}).items():
+        write(root, path, text)
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", message)
+    return git(root, "rev-parse", "HEAD")
 
 
-def run(root, *args):
-    """A plan with the round count cleared first: the cases below are about slices,
-    and section 11 is the one about the cap."""
-    extra = ["--reset-rounds"] if "--dispatches" in args else []
-    out = subprocess.run([RP] + list(args) + extra, cwd=root, capture_output=True, text=True, env=CLEAN_ENV)
-    return out.stdout + out.stderr
+def plan(root, *args, env=ENV):
+    out = subprocess.run([RP, *args], cwd=root, capture_output=True, text=True, env=env)
+    return out.returncode, out.stdout, out.stderr
 
 
-def raw(root, *args):
-    return subprocess.run([RP] + list(args), cwd=root, capture_output=True, text=True, env=CLEAN_ENV)
+def diff_of(text):
+    found = re.search(r"generated files: (\S+) \((\d+) changed lines\)", text)
+    return open(found.group(1)).read() if found else ""
 
 
-def dispatched(text):
-    """The slices a plan would actually send an agent at."""
-    return re.findall(r"^dispatch \d+   parts:(.*)$", text, re.M)
+def config(root, **extra):
+    write(root, ".claude/funnel.config.json", json.dumps({**CFG, **extra}))
 
 
-def skipped(text):
-    return re.findall(r'^  the fix since \S+ touched nothing in slice "(\w+)"$', text, re.M)
-
-
-root = tempfile.mkdtemp(prefix="kit-review-")
-try:
+def repo():
+    root = tempfile.mkdtemp(prefix="kit-review-")
     git(root, "init", "-q", "-b", "main")
     git(root, "config", "user.email", "t@t")
     git(root, "config", "user.name", "t")
-    write(root, ".claude/funnel.config.json", json.dumps(CFG))
-    write(root, "docs/readme.md", "the number is 41\n")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "base")
+    write(root, ".git/info/exclude", ".claude/\n")
+    config(root)
+    commit(root, "base", files={"docs/review.md": "look at the fees\n", "src/a.ts": "export const a = 1\n"})
     git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(root, "switch", "-q", "-c", "feat/x")
+    return root
 
-    # The first pass: source and tests both move, so all three slices carry something.
-    write(root, "src/thing.ts", "export const answer = 42\n")
-    write(root, "src/tests/thing.test.ts", "test('answer', () => {})\n")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "first pass")
-    first = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root,
-                           capture_output=True, text=True).stdout.strip()
 
-    out = run(root, "--dispatches", "standard")
-    check("1 the first pass dispatches every slice", len(dispatched(out)) == 3, out)
-    check("1 and skips nothing", skipped(out) == [], out)
-    check("1 the count line agrees", "3 dispatch(es)" in out, out)
+root = repo()
+tree = root + "-wt"
+try:
+    # 1. Nothing to read is a refusal that claims no round.
+    code, out, err = plan(root)
+    check("1 no commit over the base is refused", code == 3 and "no committed diff" in err, out + err)
+    commit(root, "lock", files={"package-lock.json": "{}\n", "src/generated/client.ts": "export {}\n"})
+    code, out, err = plan(root)
+    check("1 lock and generated files alone are refused", code == 3 and "nothing to review" in err, out + err)
+    check("1 the refusal names the files that moved", "package-lock.json, src/generated/client.ts" in err, out + err)
+    for bad in ("standard", "--dispatches", "--since", "--base"):
+        code, out, err = plan(root, bad)
+        check(f"1 {bad} alone is a usage error", code == 1, f"{code} {out}{err}")
 
-    # The fix round: only source moves. The tests slice has nothing in it, and a
-    # reviewer sent at it would read an empty diff at full price.
-    write(root, "src/thing.ts", "export const answer = 43\n")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "fix round")
+    # 2. One dispatch, whose diff holds the change and none of the noise.
+    first = commit(root, "change", files={
+        "src/a.ts": "export const a = 2\n", "src/block.json": "{\"kept\": 1}\n", "yarn.lock": "noise\n",
+        "vendor/x.ts": "export const vendored = 1\n", "vendor/y.ts": "export const vendored2 = 1\n",
+        "pnpm-lock.yaml": "noise\n", "go.sum": "noise\n",
+        ".gitattributes": "vendor/x.ts linguist-generated\nvendor/y.ts linguist-generated=true\n"})
+    code, out, err = plan(root)
+    diff = diff_of(out)
+    check("2 the plan runs", code == 0, out + err)
+    check("2 it dispatches one reviewer", out.count("dispatch task-funnel:funnel-reviewer, once") == 1, out)
+    check("2 the diff holds the change", "+export const a = 2" in diff, diff[:400])
+    check("2 a name that only ends like a lock file stays", "kept" in diff, diff[:400])
+    check("2 lock, generated and marked files are out",
+          not any(word in diff for word in ("yarn.lock", "package-lock", "pnpm-lock", "go.sum", "generated/client", "vendored =", "vendored2")), diff[:600])
+    left = next((line for line in out.splitlines() if "left out of the diff" in line), "")
+    check("2 the dispatch names what the diff leaves out", "go.sum" in left and left.endswith("and 2 more") and "src/a.ts" not in left, out)
+    check("2 the count is of changed lines, not of headers", "(5 changed lines)" in out, out)
+    check("2 the request and the whole spec go with it", "the request as the user wrote it and the whole spec" in out, out)
+    check("2 the review guide travels as an absolute path", os.path.join(root, "docs/review.md") in out, out)
+    check("2 every finding goes to one verifier, and that is said last",
+          "task-funnel:funnel-verifier" in " ".join(out.strip().splitlines()[-2:]), out)
 
-    out = run(root, "--dispatches", "standard", "--since", first)
-    check("2 the untouched slice is skipped", skipped(out) == ["tests"], out)
-    check("2 the touched slices still dispatch",
-          len(dispatched(out)) == 2, out)
-    check("2 the count line counts what was sent", "2 dispatch(es)" in out, out)
-    # The skip has to name the slice, because the line is the whole instruction the
-    # orchestrator gets: "skipped" with no name is a line nobody can act on.
-    check("2 the skip names the slice", 'slice "tests"' in out, out)
+    # 3. The lane: read from risk.paths, before any code exists too, and raised by hand.
+    check("3 a plain diff is the direct lane", "lane     direct, round 1 of 1" in out, out)
+    check("3 --lane agrees", plan(root, "--lane")[1].startswith("direct"), plan(root, "--lane"))
+    named = plan(root, "--lane", "src/a.ts", "src/jobs/retry-logic.ts")[1]
+    check("3 a named file is judged before it is written",
+          named == "risk     src/jobs/retry-logic.ts matches */retry-logic.ts\n", named)
 
-    # A fix that touched nothing at all is refused, rather than counted as a round
-    # that sends nobody.
-    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root,
-                          capture_output=True, text=True).stdout.strip()
-    out = raw(root, "--dispatches", "standard", "--since", head, "--reset-rounds")
-    check("3 an empty fix round is refused with exit 3", out.returncode == 3, out.stdout + out.stderr)
-    check("3 and says why in one line", out.stderr.strip().count("\n") == 0
-          and "nothing changed" in out.stderr, out.stderr)
-    check("3 and dispatches nobody", dispatched(out.stdout) == [], out.stdout)
+    # 4. The cap is counted per head and per branch, and only --reset-rounds clears it.
+    code, out, err = plan(root)
+    check("4 the same head is the same round", code == 0 and "round 1 of 1" in out, out + err)
+    second = commit(root, "fix", files={"src/a.ts": "export const a = 3\n"})
+    code, out, err = plan(root, "--since", first)
+    check("4 the direct lane has no fix round", code == 3 and "one decision per finding" in err, out + err)
+    code, out, err = plan(root)
+    check("4 a second head on the direct lane is refused", code == 3 and "allows 1" in err and "--reset-rounds" in err,
+          out + err)
+    code, out, err = plan(root, "risk", "--since", first)
+    check("4 the risk lane allows the second", code == 0 and "lane     risk, round 2 of 2" in out, out + err)
+    fix = diff_of(out)
+    check("4 a fix round holds the fix alone", "+export const a = 3" in fix and "block.json" not in fix, fix[:400])
+    check("4 and says so", f"fix alone, {first[:8]}..{second[:8]}" in out, out)
+    commit(root, "money", files={"src/money/fee.ts": "export const fee = 1\n"})
+    check("4 --lane with no file reads the branch", plan(root, "--lane")[1].startswith("risk     src/money/fee.ts"),
+          plan(root, "--lane"))
+    code, out, err = plan(root, "risk", "--since", first)
+    check("4 a third head is refused", code == 3 and "allows 2" in err, out + err)
+    code, out, err = plan(root, "--reset-rounds")
+    check("4 a reset starts over, on the lane the path decides",
+          code == 0 and "lane     risk, round 1 of 2   (src/money/fee.ts matches src/money/*)" in out, out + err)
 
-    # 3d. A --since that is not a commit, or not on this branch, is not a fix range.
-    out = raw(root, "--dispatches", "standard", "--since", "deadbeef", "--reset-rounds")
-    check("3d an unresolvable --since exits 3", out.returncode == 3 and "does not resolve" in out.stderr,
-          out.stdout + out.stderr)
+    # 5. A range that is not a fix is refused before it claims a round.
+    rounds = os.path.join(root, ".git/claude-kit/review/rounds.feat_x")
+    before = open(rounds).read()
+    head = commit(root, "more", files={"src/a.ts": "export const a = 4\n"})
     git(root, "switch", "-q", "-c", "elsewhere", "main")
-    write(root, "src/other.ts", "export const other = 1\n")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "off the branch")
-    stray = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root,
-                           capture_output=True, text=True).stdout.strip()
-    git(root, "switch", "-q", "main")
-    git(root, "branch", "-q", "-D", "elsewhere")
-    out = raw(root, "--dispatches", "standard", "--since", stray, "--reset-rounds")
-    check("3d a --since that is not an ancestor exits 3",
-          out.returncode == 3 and "not an ancestor" in out.stderr, out.stdout + out.stderr)
+    stray = commit(root, "off the branch", files={"src/b.ts": "export const b = 1\n"})
+    git(root, "switch", "-q", "feat/x")
+    for since, words in (("deadbeef", "does not resolve"), (stray, "not an ancestor"), (head, "nothing changed")):
+        code, out, err = plan(root, "risk", "--since", since)
+        check(f"5 --since that {words} is refused", code == 3 and words in err, out + err)
+    check("5 none of them claimed a round", open(rounds).read() == before, open(rounds).read())
 
-    # 3b. A claims lens whose grep candidates match nothing still prints a complete
-    #     plan. Found by this file: under `set -o pipefail` the grep's exit 1 became
-    #     the pipeline's status and `set -e` killed the plan after the dispatch lines
-    #     were already on stdout, so the caller read a plan with the count line
-    #     missing and had nothing to tell it apart from a plan.
-    out = run(root, "--dispatches", "standard")
-    check("3b no candidate matched is not a failure", "none matched" in out, out)
-    check("3b and the plan still ends with its count", "dispatch(es), max" in out, out)
+    # 6. The consult is printed on a first round only, and only when the repository asks.
+    check("6 off without the key", "kit consult" not in plan(root, "--reset-rounds")[1])
+    config(root, consult={"enabled": True})
+    out = plan(root, "--reset-rounds")[1]
+    command = re.search(r"kit consult ask --role review --file (\S+) --prompt", out)
+    check("6 on with it, over the same diff", bool(command) and "+export const a = 4" in open(command.group(1)).read(), out)
+    check("6 off on a fix round", "kit consult" not in plan(root, "risk", "--since", first, "--reset-rounds")[1])
+    out = plan(root, "--reset-rounds", env={**ENV, "ANTIGRAVITY_AGENT": "1"})[1]
+    check("6 on Antigravity no consult and no plugin prefix",
+          "kit consult" not in out and "dispatch funnel-reviewer" in out and "task-funnel:" not in out, out)
 
-    # 3c. The reviewer's model is its frontmatter, and a dispatch that writes one
-    #     itself silently overrides it. With no `reviewModel` entry the plan says
-    #     nothing about a model, which is the instruction to pass none.
-    out = run(root, "--dispatches", "standard")
-    check("3c no reviewModel prints no model line", "  model " not in out, out)
-    # An escalation the repo asked for by effort level is printed instead of
-    # remembered, so the one legitimate override has a source the dispatch can cite.
-    write(root, ".claude/funnel.config.json",
-          json.dumps({**CFG, "reviewModel": {"deep": "opus"}}))
-    out = run(root, "--dispatches", "standard")
-    check("3c an entry for another level does not leak", "  model " not in out, out)
-    write(root, ".claude/funnel.config.json",
-          json.dumps({**CFG, "reviewModel": {"standard": "opus"}}))
-    out = run(root, "--dispatches", "standard")
-    check("3c the level's own entry prints", out.count("  model opus") == 3, out)
-    check("3c and names where it came from", "config reviewModel.standard" in out, out)
-    write(root, ".claude/funnel.config.json", json.dumps(CFG))
+    # 7. `slices.all` narrows the diff, on a fix round too, and the retired keys around it
+    #    leave the plan alone.
+    config(root, slices={"all": "origin/main...HEAD -- src ':(exclude)src/money'", "tests": "x"},
+           lenses={"a": {}}, effort={"deep": ["a"]}, reviewModel={"deep": "opus"}, maxRounds=2)
+    code, out, err = plan(root, "risk", "--reset-rounds")
+    diff = diff_of(out)
+    check("7 the repository's own range is honoured",
+          code == 0 and "src/a.ts" in diff and "money" not in diff and "gitattributes" not in diff, err + diff[:400])
+    check("7 and keeps the noise out", "generated/client" not in diff, diff[:400])
+    code, out, err = plan(root, "risk", "--since", second, "--reset-rounds")
+    check("7 a fix round moves the range and keeps the paths",
+          code == 0 and "+export const a = 4" in diff_of(out) and "money" not in diff_of(out), out + err)
 
-    # 5. The lens that reads outside the diff. It shares the "src" slice with
-    #    correctness, and it must still get a dispatch of its own: an agent handed
-    #    one prompt saying "read only the diff" and another saying "open these
-    #    files" follows the looser one.
-    OUTSIDE = {**CFG,
-               "lenses": {**CFG["lenses"],
-                          "consequences": {"slice": "src", "docs": [],
-                                           "readsOutsideDiff": True,
-                                           "codeTargets": ["src"]}},
-               "effort": {"standard": ["correctness", "tests", "claims", "consequences"]}}
-    write(root, "src/caller.ts", "import { answer } from './thing'\nexport const use = answer\n")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "a caller")
-    write(root, ".claude/funnel.config.json", json.dumps(OUTSIDE))
-    out = run(root, "--dispatches", "standard")
-    groups = dispatched(out)
-    check("5 it is not grouped into its slice",
-          not any("correctness" in g and "consequences" in g for g in groups), out)
-    check("5 it gets a dispatch of its own",
-          any(g.strip().startswith("consequences") for g in groups), out)
-    check("5 and the plan says why it is alone",
-          "alone: reads outside the diff" in out, out)
-    check("5 it is told to read the touched files whole",
-          "to be read whole and not as hunks" in out, out)
-    check("5 and the file the diff touched is on that list",
-          "src/thing.ts" in out, out)
-
-    # 5b. A file large enough to be prose is named as skipped rather than dropped:
-    #     a list with a silent gap in it is a list an agent goes and fills.
-    write(root, "src/thing.ts", "export const answer = 44\n")
-    write(root, "src/huge.ts", "// x\n" * 12000)
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "a large file")
-    out = run(root, "--dispatches", "standard")
-    check("5b the oversized file is named, not dropped",
-          re.search(r"src/huge\.ts\s+SKIPPED at \d+ bytes", out) is not None, out)
-    check("5b and the small ones are still listed with their size",
-          re.search(r"src/thing\.ts\s+\(\d+ bytes\)", out) is not None, out)
-
-    # 5c. A fix round skips it too when its slice did not move, on the same rule
-    #     every other lens follows.
-    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root,
-                          capture_output=True, text=True).stdout.strip()
-    write(root, "docs/readme.md", "the number is 41, and still is\n")
-    git(root, "commit", "-q", "-am", "prose only")
-    out = run(root, "--dispatches", "standard", "--since", head)
-    check("5c an untouched fix round does not dispatch it",
-          not any("consequences" in g for g in dispatched(out)), out)
-    check("5c and says so by name",
-          "parts: consequences" in out and "touched nothing this lens reads" in out, out)
-    write(root, ".claude/funnel.config.json", json.dumps(CFG))
-
-    # The first pass is the case that must not have learned this. Same tree, no
-    # --since, and every slice goes out even though one of them is empty.
-    write(root, ".claude/funnel.config.json",
-          json.dumps({**CFG, "slices": {**CFG["slices"],
-                                        "tests": "origin/main...HEAD -- src/nothing"}}))
-    out = run(root, "--dispatches", "standard")
-    check("4 a first pass never skips an empty slice",
-          len(dispatched(out)) == 3 and skipped(out) == [], out)
-
-    # 6. A path buys a lens the level does not. Size is the wrong axis for risk, so
-    #    the escalation is keyed on which file moved, never on how much of it.
-    RISKY = {**OUTSIDE,
-             "effort": {"standard": ["correctness", "tests", "claims"]},
-             "risk": {"paths": ["*/retry-logic.ts"], "lenses": ["consequences"]}}
-    write(root, ".claude/funnel.config.json", json.dumps(RISKY))
-    out = run(root, "--dispatches", "standard")
-    check("6 no risky path touched, no extra lens",
-          not any("consequences" in g for g in dispatched(out)) and "risk " not in out, out)
-    write(root, "src/jobs/retry-logic.ts", "export const retries = 3\n")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "a risky file")
-    out = run(root, "--dispatches", "standard")
-    check("6 a risky path adds its lens",
-          any(g.strip().startswith("consequences") for g in dispatched(out)), out)
-    check("6 and names the file and the pattern that matched",
-          "src/jobs/retry-logic.ts matches */retry-logic.ts" in out, out)
-
-    # 7. At maxRounds 1 there is no fix round, so reviewing one is refused out loud
-    #    rather than quietly paid for.
-    write(root, ".claude/funnel.config.json", json.dumps({**CFG, "maxRounds": 1}))
-    out = subprocess.run([RP, "--dispatches", "standard", "--since", first], cwd=root,
-                         capture_output=True, text=True)
-    check("7 a fix round at maxRounds 1 is refused", out.returncode != 0, out.stdout)
-    check("7 and says what to do instead", "one decision per finding" in out.stderr, out.stderr)
-    out = run(root, "--dispatches", "standard")
-    check("7 the first round still runs", len(dispatched(out)) == 3, out)
-
-    # 8. The lite lane defaults to one round and no ledger, and a repo that names a
-    #    value still wins over the profile.
-    CFGTOOL = os.path.join(KIT, "scripts", "funnel-config")
-
-    def get(key):
-        return subprocess.run([CFGTOOL, "get", key], cwd=root, capture_output=True,
-                              text=True).stdout.strip()
-
-    write(root, ".claude/funnel.config.json", json.dumps({**CFG, "lane": "lite"}))
-    check("8 lite defaults to one round", get(".maxRounds") == "1", get(".maxRounds"))
-    check("8 lite defaults to no ledger", get(".ledger") == "false", get(".ledger"))
-    out = run(root, "--dispatches", "standard")
-    check("8 the plan says it is the lite lane", "lane   lite" in out, out)
-    write(root, ".claude/funnel.config.json",
-          json.dumps({**CFG, "lane": "lite", "maxRounds": 2}))
-    check("8 a value the repo names wins over the profile", get(".maxRounds") == "2",
-          get(".maxRounds"))
-    write(root, ".claude/funnel.config.json", json.dumps(CFG))
-    check("8 the full lane keeps two rounds", get(".maxRounds") == "2", get(".maxRounds"))
-
-    # 9. One reviewer is the lite lane's whole price, so `check` refuses a level whose
-    #    lenses sit on two slices, which would dispatch two.
-    write(root, ".claude/funnel.config.json", json.dumps({**CFG, "lane": "lite"}))
-    out = subprocess.run([CFGTOOL, "check"], cwd=root, capture_output=True, text=True)
-    check("9 a lite level over three slices fails check",
-          "spreads its lenses over 3 slices" in out.stderr, out.stderr)
-    LITE = {**CFG, "lane": "lite",
-            "lenses": {"correctness": {"slice": "src"}, "failure-edges": {"slice": "src"}},
-            "effort": {"standard": ["correctness", "failure-edges"]}}
-    write(root, ".claude/funnel.config.json", json.dumps(LITE))
-    out = subprocess.run([CFGTOOL, "check"], cwd=root, capture_output=True, text=True)
-    check("9 a lite level on one slice passes that check", "spreads" not in out.stderr,
-          out.stderr)
-    out = run(root, "--dispatches", "standard")
-    check("9 and dispatches exactly one reviewer", len(dispatched(out)) == 1, out)
-    write(root, ".claude/funnel.config.json", json.dumps(CFG))
-
-    # 10. A config and its lens document can both be local, untracked, and then they
-    #     exist only in the main checkout. From a worktree the document still resolves,
-    #     and prints absolute, because the reviewer has no cwd that is sure to be either.
-    LOCAL = {**CFG, "lenses": {**CFG["lenses"],
-                                "correctness": {"slice": "src", "docs": [".claude/rubric.md"]}},
-             "slices": {**CFG["slices"], "src": "origin/main...HEAD -- . ':(exclude)**/*.test.ts'"}}
-    write(root, ".claude/funnel.config.json", json.dumps(LOCAL))
+    # 8. From a worktree, an untracked config and its untracked guide still resolve.
     write(root, ".claude/rubric.md", "no if inside if\n")
-    git(root, "rm", "-q", "--cached", ".claude/funnel.config.json")
-    git(root, "commit", "-q", "-m", "config goes local")
-    tree = root + "-wt"
+    config(root, reviewGuide=".claude/rubric.md")
     git(root, "worktree", "add", "-q", "--detach", tree, "HEAD")
-    out = run(tree, "--dispatches", "standard")
-    check("10 a local lens document resolves from a worktree",
-          os.path.join(root, ".claude", "rubric.md") in out, out)
+    code, out, err = plan(tree, "risk")
+    check("8 the guide of the main checkout is printed",
+          code == 0 and os.path.join(root, ".claude/rubric.md") in out and f"Worktree: {tree}" in out, out + err)
+    code, out, err = plan(os.path.join(root, "src"), "risk", "--reset-rounds")
+    check("8 a subdirectory reviews the whole change", code == 0 and "package-lock" not in diff_of(out)
+          and "block.json" in diff_of(out), out + err)
 
-    # 11. The cap is counted, not remembered. A round is one review of one head, so
-    #     printing the same plan twice is still one round, and the lane decides how
-    #     many heads a branch gets.
-    write(root, ".claude/funnel.config.json",
-          json.dumps({**CFG, "risk": {"paths": ["src/money/*"]}, "reviewGuide": "docs/readme.md",
-                      "effort": {**CFG["effort"], "light": ["correctness"],
-                                 "deep": ["correctness", "tests", "claims"]}}))
-    git(root, "switch", "-q", "-c", "feat/cap")
-    write(root, "src/plain.ts", "export const plain = 1\n")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "plain")
-    lane = raw(root, "--lane").stdout
-    check("11 a plain diff is the direct lane", lane.startswith("direct"), lane)
-    lane = raw(root, "--lane", "src/money/fee.ts").stdout
-    check("11 a named risky file is the risk lane before any code exists",
-          lane.startswith("risk") and "src/money/fee.ts matches src/money/*" in lane, lane)
-    out = raw(root, "--dispatches", "auto")
-    check("11 auto on a plain diff runs the direct lane, round 1 of 1",
-          "lane   direct, round 1 of 1" in out.stdout and len(dispatched(out.stdout)) == 1, out.stdout + out.stderr)
-    check("11 the review guide is in every dispatch", "docs/readme.md" in out.stdout, out.stdout)
-    again = raw(root, "--dispatches", "auto")
-    check("11 the same head is the same round", again.returncode == 0 and "round 1 of 1" in again.stdout,
-          again.stdout + again.stderr)
-    first_cap = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True,
-                               text=True).stdout.strip()
-    write(root, "src/plain.ts", "export const plain = 2\n")
-    git(root, "commit", "-q", "-am", "fix")
-    out = raw(root, "--dispatches", "auto")
-    check("11 a second head in the direct lane is refused", out.returncode != 0
-          and "allows 1" in out.stderr, out.stdout + out.stderr)
-    out = raw(root, "--dispatches", "risk", "--since", first_cap)
-    check("11 the risk lane allows a second round", out.returncode == 0
-          and "lane   risk, round 2 of 2" in out.stdout, out.stdout + out.stderr)
-    write(root, "src/plain.ts", "export const plain = 3\n")
-    git(root, "commit", "-q", "-am", "fix again")
-    out = raw(root, "--dispatches", "risk", "--since", first_cap)
-    check("11 and refuses a third", out.returncode != 0 and "allows 2" in out.stderr,
-          out.stdout + out.stderr)
-    check("11 naming who can buy another", "--reset-rounds" in out.stderr, out.stderr)
-    out = raw(root, "--dispatches", "risk", "--reset-rounds")
-    check("11 the user's reset starts over", out.returncode == 0 and "round 1 of 2" in out.stdout,
-          out.stdout + out.stderr)
-    write(root, "src/money/fee.ts", "export const fee = 1\n")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "money")
-    out = raw(root, "--dispatches", "auto", "--reset-rounds")
-    check("11 auto on a risky diff runs the risk lane at its effort",
-          "lane   risk" in out.stdout and "effort deep" in out.stdout, out.stdout + out.stderr)
-    out = subprocess.run([CFGTOOL, "check"], cwd=tree, capture_output=True, text=True)
-    check("10 a wildcard in a slice is a pattern, not a missing path",
-          "**/*.test.ts" not in out.stderr, out.stderr)
-    git(root, "worktree", "remove", "--force", tree)
+    # 9. A path with a space and a repository with no config.
+    commit(root, "space", files={"src/money/late fee.ts": "export const late = 1\n"})
+    lane = plan(root, "--lane", "src/money/late fee.ts")[1]
+    check("9 a path with a space is one path", "src/money/late fee.ts matches" in lane, lane)
+    os.unlink(os.path.join(root, ".claude/funnel.config.json"))
+    code, out, err = plan(root, "--reset-rounds")
+    check("9 the defaults carry a plan", code == 0 and "lane     direct, round 1 of 1" in out, out + err)
+    check("9 and say the lane was not read from paths", "no risk.paths" in plan(root, "--lane")[1], plan(root, "--lane"))
+
+    # 10. A fix round runs on the lane of the first, whether a path or a hand decided it.
+    config(root)
+    for name, args, path in (("path", (), "src/money/a.ts"), ("hand", ("risk",), "src/c.ts")):
+        git(root, "switch", "-q", "-c", "fix/" + name, "main")
+        first = commit(root, "change", files={path: "export const v = 1\n"})
+        check(f"10 {name}: round 1", "lane     risk, round 1 of 2" in plan(root, *args)[1])
+        commit(root, "fix", files={"src/ui.ts": f"export const {name} = 1\n"})
+        code, out, err = plan(root, "--since", first)
+        check(f"10 {name}: the fix round stays on the risk lane", "lane     risk, round 2 of 2" in out, out + err)
+
+    # 11. Paths git would quote or fold into a rename.
+    git(root, "switch", "-q", "-c", "fix/paths", "main")
+    commit(root, "accent", files={"src/money/ação.ts": "export const x = 1\n"})
+    check("11 an accented path still matches", "src/money/ação.ts matches" in plan(root, "--lane")[1], plan(root, "--lane"))
+    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(root, "mv", "src/money/ação.ts", "src/plain.ts")
+    git(root, "commit", "-q", "-m", "move")
+    check("11 a file moved out of a risk path counts", plan(root, "--lane")[1].startswith("risk"), plan(root, "--lane"))
+
+    # 13. A slice stacked on another is read without its parent, whose review it already had.
+    git(root, "switch", "-q", "-c", "feat/parent", "main")
+    parent = commit(root, "parent", files={"src/money/parent.ts": "export const p = 1\n"})
+    git(root, "switch", "-q", "-c", "feat/child")
+    commit(root, "child", files={"src/child.ts": "export const c = 1\n"})
+    code, out, err = plan(root, "--base", parent)
+    check("13 --base leaves the parent out", code == 0 and "child.ts" in diff_of(out) and "parent.ts" not in diff_of(out), out + err)
+    check("13 and its risk path does not raise the lane", "lane     direct, round 1 of 1" in out, out)
+    config(root, slices={"all": "{base}...HEAD -- src"})
+    out = plan(root, "--base", "feat/parent", "--reset-rounds")[1]
+    check("13 a range of the repository's own keeps its paths", "child.ts" in diff_of(out) and "parent.ts" not in diff_of(out), out)
+    config(root)
+    code, out, err = plan(root, "--base", "nowhere")
+    check("13 a base that does not resolve is refused", code == 3 and "does not resolve" in err, out + err)
+    git(root, "branch", "x;touch${IFS}pwned")
+    code, out, err = plan(root, "--base", "x;touch${IFS}pwned", "--reset-rounds")
+    check("13 a branch name is never run as a command", not glob.glob(os.path.join(root, "pwned*")), out + err)
+    git(root, "switch", "-q", "fix/paths")
+
+    # 12. A local base left behind the remote does not bring other people's commits in.
+    config(root, slices={"all": "{base}...HEAD -- src"})
+    names = plan(root)[1]
+    check("12 the range starts at the remote base", "export const a" not in diff_of(names) and "plain.ts" in diff_of(names), names)
+    config(root, slices={"all": "HEAD~1"})
+    code, out, err = plan(root, "risk", "--since", "HEAD~1", "--reset-rounds")
+    check("12 a range --since cannot narrow is refused", code == 3 and "cannot narrow" in err, out + err)
+    config(root, risk={"paths": ["*/none/*"]})
+    commit(root, "many", files={f"src/many/{'n' * 60}{i}.ts": "x\n" for i in range(1500)})
+    code, out, err = plan(root, "--lane")
+    check("12 a list longer than a pipe buffer is read", code == 0 and out.startswith("direct"), out + err)
 finally:
     shutil.rmtree(root, ignore_errors=True)
-
-# 12. The callers a consequences lens is handed. The names used to come from added
-#     lines only, so a change inside an exported function's body (69 of 80 commits
-#     measured on a TypeScript repository), a removed export and a Python `def` all
-#     produced no name, and the plan said nobody calls them.
-root = tempfile.mkdtemp(prefix="kit-callers-")
-try:
-    cfg = {
-        "base": "main",
-        "slices": {"src": "origin/main...HEAD -- src", "all": "origin/main...HEAD"},
-        "lenses": {"consequences": {"slice": "src", "docs": [], "readsOutsideDiff": True,
-                                     "codeTargets": ["src", "app"]}},
-        "effort": {"standard": ["consequences"]},
-        "maxParallelAgents": 1,
-    }
-    git(root, "init", "-q", "-b", "main")
-    git(root, "config", "user.email", "t@t")
-    git(root, "config", "user.name", "t")
-    write(root, ".claude/funnel.config.json", json.dumps(cfg))
-    write(root, "src/money.ts", "export function parseBRL(text: string): number {\n"
-          "  const clean = text.trim();\n  return Number(clean.replace(',', '.'));\n}\n"
-          "export const oldName = 1;\n")
-    write(root, "app/invoice.ts", "import { parseBRL } from '../src/money';\nparseBRL('1');\n")
-    write(root, "app/legacy.ts", "import { oldName } from '../src/money';\n")
-    write(root, "src/fees.py", "def compute_fee(amount):\n    base = amount\n    return base\n")
-    write(root, "app/billing.py", "from src.fees import compute_fee\n")
-    for i in range(20):
-        write(root, f"app/noise{i}.ts", "const total = 1; // total\n")
-    write(root, "app/report.ts", "import { total } from '../src/sum';\nconsole.log(total);\n")
-    write(root, "src/sum.ts", "export const total = 2;\nexport function never() {}\n")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "base")
-    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
-
-    def callers(out):
-        at = out.find("callers outside the diff")
-        return out[at:] if at >= 0 else ""
-
-    write(root, "src/money.ts", "export function parseBRL(text: string): number {\n"
-          "  const clean = text.trim().replace(/\\./g, '');\n  return Number(clean.replace(',', '.'));\n}\n"
-          "export const oldName = 1;\n")
-    git(root, "commit", "-q", "-am", "body only")
-    out = run(root, "consequences")
-    check("12 a body-only change names its enclosing export", "app/invoice.ts" in callers(out), out)
-    base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
-
-    git(root, "update-ref", "refs/remotes/origin/main", base)
-    write(root, "src/money.ts", "export function parseBRL(text: string): number {\n"
-          "  const clean = text.trim().replace(/\\./g, '');\n  return Number(clean.replace(',', '.'));\n}\n"
-          "export const newName = 1;\n")
-    git(root, "commit", "-q", "-am", "rename")
-    out = run(root, "consequences")
-    check("12 a renamed export still finds the caller of the old name", "app/legacy.ts" in callers(out), out)
-
-    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
-    write(root, "src/fees.py", "def compute_fee(amount):\n    base = amount * 2\n    return base\n")
-    git(root, "commit", "-q", "-am", "python body")
-    out = run(root, "consequences")
-    check("12 a Python def is a declaration too", "app/billing.py" in callers(out), out)
-
-    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
-    write(root, "src/sum.ts", "export const total = 3;\nexport function never() {}\n")
-    git(root, "commit", "-q", "-am", "common name")
-    out = run(root, "consequences")
-    check("12 a name in more than 15 files keeps the files importing its module",
-          "app/report.ts" in callers(out), out)
-    check("12 and drops the ones that only contain the word", "noise" not in callers(out), out)
-
-    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
-    write(root, "src/notes.txt", "free text\n")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "no declaration")
-    out = run(root, "consequences")
-    check("12 no name read is unknown, not a claim that nothing calls it",
-          "unknown: no declaration name" in callers(out) and "none matched" not in callers(out), out)
-
-    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
-    write(root, "src/lonely.ts", "export function lonelyThing() { return 1 }\n")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "uncalled")
-    out = run(root, "consequences")
-    check("12 names nobody calls are named, so the claim can be checked",
-          "none matched: nothing outside the diff references lonelyThing" in callers(out), out)
-finally:
-    shutil.rmtree(root, ignore_errors=True)
-
-# 13. Every cap says when it cut, a refusal claims no round, and prose naming a file
-#     the change deleted or renamed is a claims candidate.
-root = tempfile.mkdtemp(prefix="kit-caps-")
-try:
-    cfg = {
-        "base": "main",
-        "slices": {"src": "origin/main...HEAD -- src", "all": "origin/main...HEAD"},
-        "lenses": {"claims": {"slice": "all", "docs": [], "grepTargets": ["docs"]},
-                   "consequences": {"slice": "src", "docs": [], "readsOutsideDiff": True,
-                                    "codeTargets": ["src", "app"]}},
-        "effort": {"standard": ["claims", "consequences"]},
-        "maxRounds": 9,
-        "maxParallelAgents": 2,
-    }
-    git(root, "init", "-q", "-b", "main")
-    git(root, "config", "user.email", "t@t")
-    git(root, "config", "user.name", "t")
-    write(root, ".claude/funnel.config.json", json.dumps(cfg))
-    write(root, "docs/README.md", "See src/legacy-widget.ts for the widget.\n"
-          "The old-gadget module parses input.\n")
-    write(root, "src/legacy-widget.ts", "hello\n")
-    write(root, "src/old-gadget.ts", "some content that moves unchanged\n")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "base")
-    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
-
-    gitdir = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=root,
-                            capture_output=True, text=True).stdout.strip()
-    rounds = os.path.join(gitdir, "claude-kit", "review", "rounds.main")
-
-    def head_of():
-        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=root,
-                              capture_output=True, text=True).stdout.strip()
-
-    def claimed():
-        return os.path.exists(rounds) and head_of() in open(rounds).read().split()
-
-    out = raw(root, "--dispatches", "standard")
-    check("13 a first round with no diff exits 3", out.returncode == 3, out.stdout + out.stderr)
-    check("13 and says so in one line", "has no diff" in out.stderr
-          and out.stderr.strip().count("\n") == 0, out.stderr)
-    check("13 and claims no round", not claimed(), rounds)
-
-    git(root, "rm", "-q", "src/legacy-widget.ts")
-    git(root, "mv", "src/old-gadget.ts", "src/new-gadget.ts")
-    write(root, "src/a.ts", "export const alpha = 1\n")
-    for i in range(30):
-        write(root, f"app/use{i:02d}.ts", f"import {{ name{i:02d} }} from '../src/f{i:02d}'\n")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "delete and rename")
-    out = raw(root, "--dispatches", "standard", "--since", "nope")
-    check("13 a refused --since claims no round", out.returncode == 3 and not claimed(),
-          out.stdout + out.stderr)
-
-    out = raw(root, "--dispatches", "standard")
-    check("13 the plan runs", out.returncode == 0, out.stdout + out.stderr)
-    check("13 prose naming a deleted path is a claims candidate",
-          "docs/README.md:1:See src/legacy-widget.ts" in out.stdout, out.stdout)
-    check("13 prose naming a renamed file's stem is a claims candidate",
-          "docs/README.md:2:The old-gadget module" in out.stdout, out.stdout)
-    check("13 an uncut list prints no cap line", "more, capped at" not in out.stdout, out.stdout)
-    out = raw(root, "claims")
-    check("13 the claims lens alone sees the deleted path too",
-          "src/legacy-widget.ts" in out.stdout, out.stdout + out.stderr)
-
-    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
-    notes = []
-    for i in range(35):
-        write(root, f"src/f{i:02d}.ts", f"export const name{i:02d} = 1{i:02d}\n")
-        notes += [f"1{i:02d} line {k}" for k in range(6)]
-    write(root, "docs/notes.md", "\n".join(notes) + "\n")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "many")
-    out = raw(root, "--dispatches", "standard", "--reset-rounds")
-    text = out.stdout + out.stderr
-    check("13 a cut file list says how many it dropped",
-          "+10 more, capped at 25 files, ranked by lines changed" in text, text)
-    check("13 a cut caller list says how many it dropped",
-          "+5 more, capped at 25 files, ranked by how many" in text, text)
-    check("13 a cut name list says its callers were not searched",
-          "+5 more, capped at 30 declaration names" in text, text)
-    check("13 a cut token list says that prose was not searched",
-          re.search(r"\+\d+ more, capped at 40 tokens", text) is not None, text)
-    check("13 a cut candidate list says how many lines it dropped",
-          re.search(r"\+\d+ more, capped at 60 candidate lines", text) is not None, text)
-    check("13 a per-token cut says so",
-          re.search(r"\+\d+ more, capped at 4 matching lines per token", text) is not None, text)
-finally:
-    shutil.rmtree(root, ignore_errors=True)
+    shutil.rmtree(tree, ignore_errors=True)
 
 print(f"{PASS} passed, {len(FAIL)} failed")
 for line in FAIL:

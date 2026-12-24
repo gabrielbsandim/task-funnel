@@ -78,7 +78,8 @@ def build(root):
     git(work, "config", "user.name", "t")
     os.makedirs(os.path.join(work, ".claude"), exist_ok=True)
     with open(os.path.join(work, ".claude/funnel.config.json"), "w") as fh:
-        fh.write('{"base": "main", "gates": {}, "stages": {}, "slices": {}, "lenses": {}, "effort": {}}')
+        fh.write('{"base": "main", "branch": {"pattern": "{prefix}/{issue}-{slug}", "prefix": {"feature": "feat", "bug": "fix"}}, '
+                 '"worktree": {"path": "../wt-{issue}", "setup": ["test ! -e ../fail-setup"]}, "gates": {}, "stages": {}}')
     with open(os.path.join(work, "a.txt"), "w") as fh:
         fh.write("one\n")
     git(work, "add", "-A")
@@ -131,8 +132,21 @@ def main():
 
         # fresh: created at the base tip, nothing of its own. Must survive gc.
         fresh = add_worktree(work, root, "fresh", "origin/main")
-        # behind: an older base tip, so nobody is starting from it.
+        # behind: just created too, and then somebody else merged.
         behind = add_worktree(work, root, "behind", old_main)
+        # landed: had a commit of its own, and the base has it now.
+        landed = add_worktree(work, root, "landed", old_main)
+        git(landed, "merge", "-q", "--ff-only", "origin/main~0")
+        git(landed, "reset", "-q", "--hard", old_main)
+        # merged-ahead: commits made after the merge.
+        merged_ahead = add_worktree(work, root, "merged-ahead", "origin/main")
+        oid_old_merge = commit_in(merged_ahead, "landed part\n")
+        commit_in(merged_ahead, "after the merge\n")
+        # orphan: commits and no pull request. loose: a detached head.
+        orphan = add_worktree(work, root, "orphan", "origin/main")
+        commit_in(orphan, "nowhere else\n")
+        loose = os.path.join(root, "loose")
+        git(work, "worktree", "add", "-q", "--detach", loose, "origin/main")
         # open-at-head: a pull request showing exactly what is here.
         at_head = add_worktree(work, root, "open-at-head", "origin/main")
         oid_at_head = commit_in(at_head, "pushed\n")
@@ -156,6 +170,7 @@ def main():
             "open-ahead": "OPEN 12 " + oid_seen,
             "open-unfetched": "OPEN 13 " + ("d" * 40),
             "merged-at-head": "MERGED 14 " + oid_merged,
+            "merged-ahead": "MERGED 15 " + oid_old_merge,
         })
         env = {"PATH": bindir + os.pathsep + os.environ["PATH"]}
 
@@ -167,8 +182,17 @@ def main():
 
         check("a worktree at the exact base tip is kept",
               state_line(out, "fresh"), "KEEP nothing of its own yet", contains)
-        check("a worktree at an older base tip is finished",
-              state_line(out, "behind"), "FINISHED head is in main", contains)
+        check("one just created stays when the base moves on",
+              state_line(out, "behind"), "KEEP nothing of its own yet", contains)
+        check("one that moved and is in the base is finished",
+              state_line(out, "landed"), "FINISHED head is in main", contains)
+        check("commits past a merged pull request are kept",
+              state_line(out, "merged-ahead"), "KEEP 1 commit(s) past the head pr #15 merged", contains)
+        check("commits with no pull request are kept",
+              state_line(out, "orphan"), "KEEP 1 commit(s) not in main, no pr", contains)
+        check("a detached head is kept", state_line(out, "loose"), "KEEP detached head", contains)
+        refused, rc = run(work, env, "rm", work)
+        check("rm refuses the main checkout", (rc != 0, "main checkout" in refused), (True, True))
         check("an open pull request at this exact head is finished",
               state_line(out, "open-at-head"),
               "FINISHED pr #11 open at this exact head", contains)
@@ -208,12 +232,103 @@ def main():
         check("rm still refuses uncommitted changes", rc != 0, True)
 
         # And --yes actually removes, which is the half a dry run cannot prove.
-        out, rc = run(work, env, "gc", "--yes")
+        # Started in one of the worktrees it removes, which is where a task ends.
+        out, rc = run(at_head, env, "gc", "--yes")
+        check("gc --yes finishes from a worktree it removes", (rc, "3 of " in out), (0, True))
         check("gc --yes removes the shipped worktree", os.path.isdir(at_head), False)
+        check("gc --yes removes the other finished ones", (os.path.isdir(landed), os.path.isdir(merged)), (False, False))
         check("gc --yes keeps the fresh one", os.path.isdir(fresh), True)
         check("gc --yes keeps the dirty one", os.path.isdir(dirty), True)
         check("gc --yes keeps the unfetched one", os.path.isdir(unfetched), True)
         check("gc --yes reports what it removed", "removed" in out, True)
+
+        def branches():
+            return git(work, "branch", "--format=%(refname:short)").split()
+
+        out, rc = run(work, env, "add", "7", "slow-page")
+        check("add creates the worktree", (rc, os.path.isdir(os.path.join(root, "wt-7"))), (0, True))
+        check("on the branch the config names", "feat/7-slow-page" in branches(), True)
+        check("without tracking the base", git(work, "config", "--get", "branch.feat/7-slow-page.merge", check=False), "")
+        out, rc = run(work, env, "add", "8", "typo", "--kind", "fix")
+        check("--kind takes the prefix itself", (rc, "fix/8-typo" in branches()), (0, True))
+        out, rc = run(work, env, "add", "8", "typo", "--kind", "nope")
+        check("an unknown kind is refused", (rc != 0, "no branch prefix" in out), (True, True))
+        out, rc = run(work, env, "add", "7", "slow-page")
+        check("add onto a path that exists is refused, and the branch stays",
+              (rc != 0, "already exists" in out, "feat/7-slow-page" in branches()), (True, True, True))
+        git(work, "branch", "feat/70-kept")
+        out, rc = run(work, env, "add", "70", "kept")
+        check("a failed add keeps a branch that was there before", (rc != 0, "feat/70-kept" in branches()), (True, True))
+        out, rc = run(work, env, "add", "512", "docs", "--doc-only")
+        check("--doc-only skips the setup", (rc, "setup    skipped" in out), (0, True))
+        out, rc = run(work, env, "rm", "12")
+        check("an issue number matches whole", (rc != 0, "no worktree matches" in out), (True, True))
+        commit_in(os.path.join(root, "wt-7"), "stacked")
+        out, rc = run(work, env, "add", "9", "on-top", "--from", "feat/7-slow-page")
+        check("--from starts on an unpushed branch", git(work, "rev-parse", "fix/8-typo", "feat/9-on-top").split()[1],
+              git(work, "rev-parse", "feat/7-slow-page").strip())
+        git(work, "push", "-q", "origin", "feat/7-slow-page")
+        commit_in(os.path.join(root, "wt-7"), "not pushed")
+        run(work, env, "add", "90", "on-top", "--from", "feat/7-slow-page")
+        check("--from keeps commits that were not pushed", git(work, "rev-parse", "feat/90-on-top"),
+              git(work, "rev-parse", "feat/7-slow-page"))
+        out, rc = run(work, env, "add", "9", "second-slice", "--from", "feat/9-on-top")
+        check("a second slice of one issue gets a folder of its own",
+              (rc, os.path.isdir(os.path.join(root, "wt-9-second-slice"))), (0, True))
+        out, rc = run(work, env, "rm", "9", "--dry-run")
+        check("an issue with two worktrees is not guessed at",
+              (rc != 0, "wt-9-second-slice" in out, "would remove" in out), (True, True, False))
+        out, rc = run(work, env, "add", "91", "from-commit", "--from", old_main[:9])
+        check("--from takes a commit", (rc, git(work, "rev-parse", "feat/91-from-commit", check=False).strip()), (0, old_main))
+        out, rc = run(work, env, "add", "93", "full-commit", "--from", old_main)
+        check("--from takes a full commit the remote can also serve",
+              (rc, git(work, "rev-parse", "feat/93-full-commit", check=False).strip()), (0, old_main))
+        git(work, "remote", "set-head", "origin", "main")
+        run(os.path.join(root, "wt-7"), env, "add", "94", "from-head", "--from", "HEAD")
+        check("--from HEAD is the commit in front of the person, not the remote's",
+              git(work, "rev-parse", "feat/94-from-head", check=False), git(work, "rev-parse", "feat/7-slow-page"))
+        out, rc = run(work, env, "add", "92", "from-remote", "--from", "origin/feat/7-slow-page")
+        check("--from takes a remote branch by its full name", (rc, "feat/92-from-remote" in branches()), (0, True))
+        out, rc = run(work, env, "add", "10", "x", "--from", "missing")
+        check("--from an unknown branch is refused", (rc != 0, "could not fetch" in out), (True, True))
+        open(os.path.join(root, "fail-setup"), "w").close()
+        out, rc = run(work, env, "add", "11", "broken")
+        check("a failed setup leaves no branch to trip the retry", (rc != 0, "feat/11-broken" in branches()), (True, False))
+        os.remove(os.path.join(root, "fail-setup"))
+        out, rc = run(work, env, "add", "11", "broken")
+        check("and the retry works", rc, 0)
+
+        # The card moves with the worktree, so a session cannot forget it.
+        board = os.path.join(work, ".claude/board.json")
+        log = os.path.join(root, "gh.log")
+        with open(os.path.join(bindir, "gh"), "w") as fh:
+            fh.write('#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\necho ITEM\n' % log)
+        with open(board, "w") as fh:
+            fh.write('{"provider": "github-projects-v2", "owner": "o", "repo": "r", "projectId": "P", '
+                     '"statusFieldId": "F", "columns": {"in_progress": "COLUMN-PROGRESS"}}')
+        out, rc = run(work, env, "add", "0", "no-issue")
+        check("add with no issue asks the tracker nothing", (rc, os.path.exists(log)), (0, False))
+        out, rc = run(work, env, "add", "0", "second-no-issue")
+        check("two tasks with no issue do not share a folder",
+              (rc, os.path.isdir(os.path.join(root, "wt-0-second-no-issue"))), (0, True))
+        out, rc = run(work, env, "add", "12", "carded")
+        check("add moves the issue to in progress", (rc, "COLUMN-PROGRESS" in open(log).read()), (0, True))
+        check("and assigns it", "api user" in open(log).read(), True)
+        with open(board) as fh:
+            unassigned = fh.read().replace('{"provider"', '{"assignOnProgress": false, "provider"')
+        with open(board, "w") as fh:
+            fh.write(unassigned)
+        os.remove(log)
+        run(work, env, "add", "14", "unowned")
+        check("unless the board says not to", "api user" in open(log).read(), False)
+        with open(os.path.join(bindir, "gh"), "w") as fh:
+            fh.write("#!/bin/sh\nexit 1\n")
+        out, rc = run(work, env, "add", "13", "offline")
+        check("a tracker that fails keeps the worktree and says how to retry",
+              (rc, os.path.isdir(os.path.join(root, "wt-13")), "kit board in_progress --issue 13" in out), (0, True, True))
+        git(work, "remote", "set-url", "origin", os.path.join(root, "gone.git"))
+        out, rc = run(work, env, "add", "15", "stale")
+        check("the base is never taken stale", (rc != 0, "could not fetch" in out), (True, True))
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

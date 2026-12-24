@@ -1,609 +1,195 @@
 #!/usr/bin/env bash
-# Builds the exact package one review lens reads, and nothing else.
+# The review plan for one change: its lane, its round, and the one dispatch that reads it.
 #
-#   review-package --plan <light|standard|deep> [--since <sha>]
-#   review-package <lens> [--since <sha>]
-#   review-package --disjoint <lensA> <lensB>
+#   review-package [direct|risk] [--base <commit>] [--since <sha>] [--reset-rounds]
 #   review-package --lane [file...]
-#   review-package --dispatches <auto|direct|risk|level> [--since <sha>] [--reset-rounds]
 #
-# Why this exists: two thirds of a typical diff is test code, so an unscoped
-# `git diff base...HEAD` made four of five lenses read ~1900 lines that only one
-# of them had a use for. And the doc load is worse than the diff: a blanket
-# "read architecture, conventions, frontend, testing" is 18.5k tokens before the
-# agent opens a file, paid once per lens, at the most expensive tier in the run.
+# One reader gets the whole diff and the whole spec. Five lenses over five slices were
+# measured against it on 26 real changes and found 34 of 78 serious bugs where the single
+# reader found 52, at 2.6 times the cost: docs/evidence.md.
 #
-# The diff is written to a file under .git so a lens reads instead of running git,
-# and so it cannot be committed by accident.
+# The diff is written under .git, so it cannot be committed by accident.
 set -euo pipefail
 
 BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CFG="$BIN_DIR/funnel-config"
 REPO_ROOT="$("$CFG" root)"
+CONFIG_DIR="$("$CFG" configdir)"
 OUT="$(git rev-parse --absolute-git-dir)/claude-kit/review"
 mkdir -p "$OUT"
 
-CONFIG_DIR="$("$CFG" configdir)"
-
 die() { printf '%s\n' "$*" >&2; exit 1; }
-# Exit 3 is a refusal, as in eval-delta, pr-body and `kit ledger`: the input was
-# understood, and the answer is no.
+# Exit 3 is a refusal: the input was understood, and the answer is no.
 refuse() { printf '%s\n' "$*" >&2; exit 3; }
 
-# The "+N more" line for a list cut at a cap, and nothing when the cap cut nothing.
-# A lens told to read "every file below" trusts the list it is handed.
-more_line() {
-  local n
-  n="$(printf '%s\n' "$1" | grep -c . || true)"
-  [ "$n" -gt "$2" ] || return 0
-  printf '  +%s more, capped at %s %s\n' "$((n - $2))" "$2" "$3"
-}
-
-# One vocabulary of declarations for every lens that extracts names from a diff, so
-# a language the claims lens reads (Python `def`, Go `func`) is not one the
-# consequences lens silently skips.
-DECL_TYPES='function|class|type|interface|enum|def|func'
-EXPORTED_DECL='export +(default +)?(async +)?(function\*?|const|let|class|type|interface|enum) +[A-Za-z_$][A-Za-z0-9_$]{3,}|^(async +)?def +[A-Za-z][A-Za-z0-9_]{3,}|^class +[A-Za-z][A-Za-z0-9_]{3,}|func +(\([^)]*\) *)?[A-Z][A-Za-z0-9_]{2,}'
-
-# A lens document may be as local as the config that names it, and an untracked file
-# is absent from every worktree. So it resolves against the checkout, then against
-# the checkout that owns the config, and prints absolute: the reviewer has no cwd to
-# resolve a relative path against that is guaranteed to be either.
-doc_path() {
-  if [ -f "$REPO_ROOT/$1" ]; then printf '%s' "$REPO_ROOT/$1"
-  elif [ -f "$CONFIG_DIR/$1" ]; then printf '%s' "$CONFIG_DIR/$1"
-  else printf '%s' "$1"
-  fi
-}
-
-since="" reset=0
-args=()
+since="" onto="" reset=0 lane_only=0 lane=""
+files=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    --since) since="$2"; shift 2 ;;
+    --since) [ $# -ge 2 ] || die "--since needs a commit"; since="$2"; shift 2 ;;
+    --base) [ $# -ge 2 ] || die "--base needs a commit"; onto="$2"; shift 2 ;;
     --reset-rounds) reset=1; shift ;;
-    *) args+=("$1"); shift ;;
+    --lane) lane_only=1; shift; files=("$@"); break ;;
+    direct|risk) lane="$1"; shift ;;
+    *) die "usage: kit review [direct|risk] [--base <commit>] [--since <sha>] [--reset-rounds]" ;;
   esac
 done
-set -- ${args[@]+"${args[@]}"}
 
-slice_range() {
-  local spec="$1"
-  # A fix round reviews the fix, not the branch again. Same paths, new range.
-  if [ -n "$since" ]; then
-    printf '%s' "${spec/#*...HEAD/$since..HEAD}"
-  else
-    printf '%s' "$spec"
-  fi
-}
+NOISE="':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.lockb' ':(exclude,glob)**/go.sum' ':(exclude,glob)**/generated/**' ':(exclude,attr:linguist-generated)' ':(exclude,attr:linguist-generated=true)'"
 
-write_named_slice() {
-  local name="$1" spec range file tag
-  spec="$("$CFG" get ".slices.\"$name\"")"
-  [ -n "$spec" ] || die "no slice named \"$name\""
-  range="$(slice_range "$spec")"
-  # The range is part of the filename, and the write lands by rename. Without
-  # either, a first-round package and a `--since` fix-round package share one path:
-  # the second `>` truncates at open, and a reviewer already reading it reviews a
-  # truncated diff with no error to show for it. Four of the seven lenses in the
-  # template share the slice "src", so this path is contended by construction.
-  tag="$(printf '%s' "$range" | git hash-object --stdin | cut -c1-8)"
-  file="$OUT/slice-$name.$tag.diff"
-  # shellcheck disable=SC2086
-  ( cd "$REPO_ROOT" && eval "git diff --stat=200 $range && echo && git diff -U8 $range" ) >"$file.$$"
-  mv -f "$file.$$" "$file"
-  printf '%s' "$file"
-}
-
-write_slice() {
-  local name
-  name="$("$CFG" get ".lenses.\"$1\".slice")"
-  [ -n "$name" ] || die "lens \"$1\" names no slice"
-  write_named_slice "$name"
-}
-
-# Prose that this change may have falsified. Candidates, not findings: the tokens
-# are declaration names and multi-digit literals from the changed lines, which is
-# how a comment keeps claiming 16 MB after the code moved to 1 MB.
-# The lines a change touched, both sides, plus the enclosing declaration git names in
-# each hunk header, with the diff markers stripped. A change inside a function body
-# leaves its name only in that header: measured on the last 80 commits of a
-# TypeScript repository, 69 changed an exported function without touching the line
-# that declares it.
-changed_lines() {
-  local spec range
+# What `git diff` is asked for: the repository's own `slices.all` when it names one, else
+# the branch against its base, always without lock and generated files.
+diff_args() {
+  local spec base
+  base="$("$CFG" get .base)"
   spec="$("$CFG" get '.slices.all')"
-  range="$(slice_range "$spec")"
-  ( cd "$REPO_ROOT" && eval "git diff -U0 $range" ) | awk '
-    /^(\+\+\+|---) / { next }
-    /^@@/ { sub(/^@@[^@]*@@ ?/, ""); if (length($0)) print; next }
-    /^[+-]/ { print substr($0, 2) }'
+  [ -n "$spec" ] || spec="$base...HEAD"
+  # A worktree starts on the remote base, so a local one left behind would put other
+  # people's merged commits in this review.
+  case "$spec" in "$base.."*)
+    git -C "$REPO_ROOT" rev-parse --verify --quiet "refs/remotes/origin/$base" >/dev/null && spec="origin/$spec" ;;
+  esac
+  # A slice stacked on another: its parent was reviewed on its own branch.
+  [ -z "$onto" ] || spec="${spec/#*..HEAD/$onto...HEAD}"
+  [ -z "$since" ] || spec="${spec/#*..HEAD/$since..HEAD}"
+  case "$spec" in *" -- "*) ;; *) spec="$spec -- ." ;; esac
+  printf '%s %s' "$spec" "$NOISE"
 }
 
-# The declarations a change touches, exported ones first. Empty means no name could
-# be read, which is not the same answer as names nobody references.
-changed_names() {
-  local lines names
-  lines="$(changed_lines)"
-  names="$(printf '%s\n' "$lines" | grep -oE "$EXPORTED_DECL" | awk '{print $NF}' | sort -u || true)"
-  [ -n "$names" ] || names="$(printf '%s\n' "$lines" \
-    | grep -oE "($DECL_TYPES) +[A-Za-z_][A-Za-z0-9_]{5,}" | awk '{print $NF}' | sort -u || true)"
-  printf '%s' "$names"
-}
+git_diff() { ( cd "$REPO_ROOT" && eval "git -c core.quotePath=false diff $1 $(diff_args)" ); }
 
-# A deleted or renamed file leaves prose naming its old path, and no changed line
-# carries that path: the old path, and its stem when longer than 3 characters.
-gone_paths() {
-  local spec range
-  spec="$("$CFG" get '.slices.all')"
-  [ -n "$spec" ] || return 0
-  range="$(slice_range "$spec")"
-  ( cd "$REPO_ROOT" && eval "git diff --name-status -M $range" ) | awk -F'\t' '
-    $1 ~ /^(D|R)/ {
-      print $2
-      n = split($2, part, "/"); stem = part[n]; sub(/\.[^.]*$/, "", stem)
-      if (length(stem) > 3) print stem
-    }' | sort -u || true
-}
+# Without rename detection, so a file moved out of a risk path still counts as one.
+changed_paths() { git_diff "--name-only --no-renames"; }
 
-claims_tokens() {
-  gone_paths
-  changed_lines \
-    | grep -oE "(const|let|$DECL_TYPES) +[A-Za-z_][A-Za-z0-9_]*|[0-9]{2,}" \
-    | awk '{print $NF}' | sort -u | grep -Ev '^(0+|1[0-9]{3}|20[0-9]{2})$' || true
-}
-
-claims_candidates() {
-  local all tokens targets t hits n cut=0 found=""
-  all="$(claims_tokens | awk 'NF && !seen[$0]++')"
-  [ -n "$all" ] || return 0
-  targets="$("$CFG" get '.lenses.claims.grepTargets[]?' | tr '\n' ' ')"
-  [ -n "$targets" ] || return 0
-  tokens="$(printf '%s\n' "$all" | head -40)"
-  while IFS= read -r t; do
-    # `|| true` because a token that matches no prose is the ordinary case, and
-    # under pipefail its exit 1 once killed the plan mid-print.
-    hits="$(cd "$REPO_ROOT" && grep -rInF --exclude-dir=node_modules -- "$t" $targets 2>/dev/null || true)"
-    [ -n "$hits" ] || continue
-    n="$(printf '%s\n' "$hits" | grep -c .)"
-    [ "$n" -le 4 ] || cut=$((cut + n - 4))
-    found="$found$(printf '%s\n' "$hits" | head -4)"$'\n'
-  done <<<"$tokens"
-  found="$(printf '%s' "$found" | grep . | sort -u || true)"
-  printf '%s\n' "$found" | head -60 | grep . || true
-  more_line "$found" 60 "candidate lines"
-  [ "$cut" -eq 0 ] || printf '  +%s more, capped at 4 matching lines per token\n' "$cut"
-  more_line "$all" 40 "tokens: prose naming those was not searched"
-}
-
-# The files the diff touches, for a lens that reads them whole rather than as
-# hunks. `git diff -U8` shows eight lines around a change, and the consequence of
-# a change is routinely further away than that inside the very same file: on pull
-# request 880 a value hardcoded to 0 silenced a warning rendered 200 lines below
-# it, inside a file every lens had already "read".
-changed_files() {
-  local spec range bytes ranked
-  # The lens's own slice, not `all`: a lens whose slice already excludes the test
-  # tree should not spend its read budget on files another lens has the diff for.
-  spec="$("$CFG" get ".slices.\"$("$CFG" get ".lenses.\"$1\".slice")\"")"
-  range="$(slice_range "$spec")"
-  # Ranked by how much of each file the change rewrote, because the cap cuts
-  # somewhere and alphabetical order decides that by directory name.
-  ranked="$( ( cd "$REPO_ROOT" && eval "git diff --numstat $range" ) \
-    | awk '{ a=($1=="-")?0:$1; d=($2=="-")?0:$2; printf "%d\t%s\n", a+d, $3 }' \
-    | sort -rn | cut -f2- )"
-  printf '%s\n' "$ranked" | sed '/^$/d' | head -25 \
-    | while IFS= read -r f; do
-        bytes=0
-        [ -f "$REPO_ROOT/$f" ] && bytes="$(wc -c <"$REPO_ROOT/$f")"
-        # A file this size is prose or a generated table, and reading it whole is
-        # the cost the claims lens exists to avoid paying: it gets grep-precomputed
-        # candidates for the same file instead. Naming the skip beats a silent one,
-        # because a lens told to read "every file below" and handed a list with a
-        # gap in it will go and open the gap.
-        if [ "$bytes" -gt 40000 ]; then
-          printf '%s   SKIPPED at %s bytes, the claims lens has this one\n' "$f" "$bytes"
-        else
-          printf '%s   (%s bytes)\n' "$f" "$bytes"
-        fi
-      done
-  more_line "$ranked" 25 "files, ranked by lines changed"
-}
-
-# Lenses a level does not buy but a path does. Size is the wrong axis for risk: one
-# line in the file that decides what gets retried is worth the lens that reads
-# outside the diff, and three hundred lines of copy are not. `risk.paths` are shell
-# case patterns, so `*` crosses directories.
-RISK_WHY=""
 # The first path on stdin that a `risk.paths` pattern matches, as "file matches glob".
+# They are shell case patterns, so `*` crosses directories.
 risk_match() {
   local file glob
-  while IFS= read -r file; do
-    [ -z "$file" ] && continue
-    while IFS= read -r glob; do
-      [ -z "$glob" ] && continue
+  local -a paths globs
+  mapfile -t paths
+  mapfile -t globs < <("$CFG" get '.risk.paths[]?')
+  for file in "${paths[@]}"; do
+    for glob in "${globs[@]}"; do
+      [ -n "$file" ] && [ -n "$glob" ] || continue
       # shellcheck disable=SC2254
       case "$file" in $glob) printf '%s matches %s' "$file" "$glob"; return 0 ;; esac
-    done < <("$CFG" get '.risk.paths[]?')
+    done
   done
 }
 
-diff_names() {
-  local spec range
-  spec="$("$CFG" get '.slices.all')"
-  range="$(slice_range "$spec")"
-  ( cd "$REPO_ROOT" && eval "git diff --name-only $range" )
-}
+# Checked before a round is claimed: a round spent on nothing still counts against the
+# cap, and a --since off this branch names a range that is not the fix.
+if [ -n "$onto" ]; then
+  # As a hash, because the range is evaluated by the shell and a branch name may hold a `;`.
+  onto_sha="$(git -C "$REPO_ROOT" rev-parse --verify --quiet "$onto^{commit}")" \
+    || refuse "--base $onto does not resolve to a commit"
+  onto="$onto_sha"
+  [ -n "$since" ] || case "$(diff_args)" in "$onto...HEAD "*) ;; *)
+    refuse "slices.all is not a range that ends in ..HEAD, so --base cannot move its start" ;;
+  esac
+fi
+if [ -n "$since" ]; then
+  since_sha="$(git -C "$REPO_ROOT" rev-parse --verify --quiet "$since^{commit}")" \
+    || refuse "--since $since does not resolve to a commit, so there is no fix range to review"
+  since="$since_sha"
+  git -C "$REPO_ROOT" merge-base --is-ancestor "$since" HEAD \
+    || refuse "--since ${since:0:8} is not an ancestor of HEAD, so ${since:0:8}..HEAD is not the fix"
+  case "$(diff_args)" in "$since..HEAD "*) ;; *)
+    refuse "slices.all is not a range that ends in ..HEAD, so --since cannot narrow it to the fix" ;;
+  esac
+fi
 
-risk_lenses() {
-  local extra
-  RISK_WHY="$(diff_names | risk_match)"
-  [ -n "$RISK_WHY" ] || return 0
-  extra="$("$CFG" get '.risk.lenses[]?')"
-  [ -n "$extra" ] || return 0
-  printf '%s\n' "$extra"
-}
+if [ "$lane_only" -eq 1 ]; then
+  if [ "${#files[@]}" -gt 0 ]; then hit="$(printf '%s\n' "${files[@]}" | risk_match)"
+  else hit="$(changed_paths | risk_match)"; fi
+  if [ -n "$hit" ]; then printf 'risk     %s\n' "$hit"
+  elif [ -z "$("$CFG" get '.risk.paths[]?')" ]; then
+    printf 'direct   this config sets no risk.paths, so only the table in the task skill can raise it\n'
+  else printf 'direct   no path in risk.paths\n'; fi
+  exit 0
+fi
 
-# A round is one review of one head. The count lives beside the review packages, per
-# worktree and per branch, so a cap is something `kit review` refuses rather than a
-# number the orchestrator is trusted to remember: two pull requests ran 21 and 25
-# review rounds under a written cap of 2, and cost 14% of everything the funnel spent
-# over five weeks.
-ROUND=0
-claim_round() {
-  local cap="$1" head branch file count
-  head="$(git -C "$REPO_ROOT" rev-parse HEAD)"
-  branch="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD | tr '/' '_')"
-  file="$OUT/rounds.$branch"
-  [ "$reset" -eq 1 ] && rm -f "$file"
-  touch "$file"
-  if grep -qxF "$head" "$file"; then
-    ROUND="$(grep -nxF "$head" "$file" | head -1 | cut -d: -f1)"
-    return 0
-  fi
-  count="$(grep -c . "$file" || true)"
-  if [ "$count" -ge "$cap" ]; then
-    refuse "this branch already had $count review round(s), and the $LANE lane allows $cap.
+names="$(changed_paths)"
+left_out="$( ( NOISE=""; changed_paths ) | { grep -vxF -f <(printf '%s\n' "$names") || true; } | awk 'NF && ++n <= 5 {s = s (n > 1 ? ", " : "") $0} END {if (n > 5) s = s " and " n - 5 " more"; print s}')"
+if [ -z "$names" ]; then
+  [ -z "$left_out" ] || refuse "only lock or generated files changed ($left_out), so there is nothing to review: say in the report why they moved"
+  [ -z "$since" ] || refuse "nothing changed in ${since:0:8}..HEAD, so there is no fix round to review"
+  refuse "this branch has no committed diff against its base outside lock and generated files, so there is nothing to review"
+fi
+
+branch="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD)"
+[ "$branch" != HEAD ] || branch="detached-$(git -C "$REPO_ROOT" merge-base HEAD "origin/$("$CFG" get .base)" 2>/dev/null || git -C "$REPO_ROOT" rev-parse HEAD)"
+ledger="$OUT/rounds.$(printf '%s' "$branch" | tr '/' '_')"
+
+why="$(printf '%s\n' "$names" | risk_match)"
+if [ -z "$lane" ]; then
+  lane=direct
+  [ -z "$why" ] || lane=risk
+  # A fix rarely touches the path that made the change risky, so the branch remembers.
+  [ "$reset" -eq 1 ] || [ ! -f "$ledger.risk" ] || lane=risk
+fi
+# The Antigravity bundle registers its agents without the plugin's prefix.
+agent=task-funnel:
+[ -z "${ANTIGRAVITY_AGENT:-}" ] || agent=""
+
+cap="$("$CFG" get ".lanes.$lane.maxRounds")"
+[ -n "$cap" ] || cap="$("$CFG" get .maxRounds)"
+
+if [ -n "$since" ] && [ "$cap" -le 1 ] && [ "$reset" -eq 0 ]; then
+  refuse "the $lane lane allows one review round, so there is no fix round to review.
+Run the gates on the fix and write one decision per finding still open."
+fi
+
+# A round is one review of one head. The count is a file per branch, so the cap is
+# something this command refuses: under a cap that was only written down, two pull
+# requests ran 21 and 25 rounds.
+head="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+[ "$reset" -eq 0 ] || rm -f "$ledger" "$ledger.risk"
+touch "$ledger"
+if ! grep -qxF "$head" "$ledger"; then
+  count="$(grep -c . "$ledger" || true)"
+  [ "$count" -lt "$cap" ] || refuse "this branch already had $count review round(s), and the $lane lane allows $cap.
 The fix ships on its gates, and every finding still open gets a written decision in
 the pull request body. Only the user can buy another round: --reset-rounds."
-  fi
-  printf '%s\n' "$head" >>"$file"
-  ROUND=$((count + 1))
-}
+  printf '%s\n' "$head" >>"$ledger"
+fi
+[ "$lane" != risk ] || touch "$ledger.risk"
+round="$(grep -nxF "$head" "$ledger" | head -1 | cut -d: -f1)"
 
-with_risk() {
-  local level="$1" lenses extra l
-  lenses="$("$CFG" get ".effort.\"$level\"[]?")"
-  [ -n "$lenses" ] || return 0
-  extra="$(risk_lenses)"
-  for l in $extra; do
-    printf '%s\n' "$lenses" | grep -qxF "$l" || lenses="$lenses"$'\n'"$l"
-  done
-  printf '%s\n' "$lenses"
-}
+# The range is in the filename and the write lands by rename, so a fix round never
+# truncates a diff a reader still has open.
+tag="$(printf '%s %s' "$head" "$(diff_args)" | git hash-object --stdin | cut -c1-8)"
+diff="$OUT/change.$tag.diff"
+{ git_diff --stat=200; echo; git_diff -U8; } >"$diff.$$"
+mv -f "$diff.$$" "$diff"
+lines="$(git_diff --numstat | awk '{n += $1 + $2} END {print n + 0}')"
 
-reads_outside() {
-  case "$("$CFG" get ".lenses.\"$1\".readsOutsideDiff?" 2>/dev/null || true)" in
-    true) return 0 ;;
-    *)    return 1 ;;
-  esac
-}
+printf 'lane     %s, round %s of %s%s\n' "$lane" "$round" "$cap" "${why:+   ($why)}"
+printf '\ndispatch %sfunnel-reviewer, once, with these lines verbatim:\n\n' "$agent"
+printf '  Worktree: %s\n' "$REPO_ROOT"
+printf '  Diff, without lock and generated files: %s (%s changed lines)\n' "$diff" "$lines"
+[ -z "$left_out" ] || printf '  Changed too, and left out of the diff: %s\n' "$left_out"
+guide="$("$CFG" get '.reviewGuide')"
+if [ -n "$guide" ]; then
+  # An untracked guide is absent from a worktree, so the checkout that owns the config is next.
+  [ -f "$REPO_ROOT/$guide" ] && guide="$REPO_ROOT/$guide" || guide="$CONFIG_DIR/$guide"
+  printf '  What reviews of this repository look for: %s\n' "$guide"
+fi
+[ -z "$since" ] || printf '  This is a fix round: the diff is the fix alone, %s..%s\n' "${since:0:8}" "${head:0:8}"
+if [ -n "$since" ]; then
+  printf '\nand then the request, the whole spec, and each earlier finding with how it was settled.\n'
+else
+  printf '\nand then the request as the user wrote it and the whole spec, not a summary.\n'
+fi
 
-# The callers of what the diff changed. Every lens but this one is forbidden to
-# open a file the diff does not contain, and that discipline is what a slice lens
-# costs its price for. It is also what the diff cannot show: a default written to
-# silence a warning the caller still renders, an argument the new signature ignores,
-# a column narrower than the value the new code writes to it. Measured on pull
-# requests 879 and 880, eight of eight findings an outside reviewer would not let
-# through were of exactly this shape, and no slice lens had reached any of them.
-#
-# So the permission is granted once, and paid for with grep instead of a sweep:
-# the declarations the diff added, resolved to the files outside the diff that
-# name them. A list of files, capped, not a codebase.
-#
-# Exported declarations first, and every local `const result` drops out with them.
-# Measured on the merge of pull request 880: the unfiltered form yielded 40 names,
-# of which `result`, `hours`, `rate` and `order` matched most of the repository and
-# ranked `prisma/schema.prisma` first; the exported form yielded 12, one of them
-# the `pickCostSnapshot` that was finding number two on that pull request.
-consumers_candidates() {
-  local spec range names changed targets excl importers ranked
-  names="$1"
-  spec="$("$CFG" get '.slices.all')"
-  range="$(slice_range "$spec")"
-  targets="$("$CFG" get '.lenses.consequences.codeTargets[]?' | tr '\n' ' ')"
-  [ -n "${targets// /}" ] || return 0
-  changed="$( cd "$REPO_ROOT" && eval "git diff --name-only $range" | sort -u )"
-  # The module names of the changed files, as an import would spell them, so a name
-  # too common to grep alone still resolves to the files that import its module.
-  importers="$(printf '%s\n' "$changed" | awk -F/ 'NF {
-      stem = $NF; sub(/\.[^.]*$/, "", stem)
-      if (stem == "index" || stem == "__init__") stem = (NF > 1) ? $(NF - 1) : ""
-      gsub(/\./, "\\.", stem)
-      if (length(stem) > 2) printf "%s%s", (n++ ? "|" : ""), stem }')"
-  [ -z "$importers" ] || importers="(from|require\(|import\(?) *['\"][^'\"]*\b($importers)(\.[a-z]+)?['\"]|^(from|import) +[A-Za-z0-9_.]*\b($importers)\b"
-  excl="$(mktemp)"; printf '%s\n' "$changed" >"$excl"
-  # `|| true` for the same reason claims_candidates has it: a declaration nothing
-  # else references is the ordinary case, and under pipefail its grep would take
-  # the whole plan down mid-print.
-  # Ranked by how many of the changed declarations each file references, not
-  # alphabetically. A cap has to cut somewhere, and the file that uses five of them
-  # is the one whose behaviour the change is most likely to have altered; sorting by
-  # name instead spends the whole budget in whichever directory sorts first.
-  ranked="$( cd "$REPO_ROOT" && printf '%s\n' "$names" \
-      | while IFS= read -r t; do
-          [ -z "$t" ] && continue
-          # A name matching half the repository is a word, not a reference, and it
-          # would spend the whole cap on files that merely contain it, unless the file
-          # also imports the module that changed.
-          hits="$(grep -rIlF --exclude-dir=node_modules -- "$t" $targets 2>/dev/null | sort -u || true)"
-          count="$(printf '%s\n' "$hits" | grep -c . || true)"
-          if [ "$count" -gt 15 ] && [ -n "$importers" ]; then
-            hits="$(printf '%s\n' "$hits" | tr '\n' '\0' | xargs -0 -r grep -lE -- "$importers" 2>/dev/null || true)"
-            count=0
-          fi
-          [ "$count" -gt 15 ] || printf '%s\n' "$hits" | grep . || true
-        done | grep -vxF -f "$excl" | sort | uniq -c | sort -rn \
-    | awk '{printf "%s   (%s of the changed names)\n", $2, $1}' )"
-  rm -f "$excl"
-  [ -n "$ranked" ] || return 0
-  printf '%s\n' "$ranked" | head -25
-  more_line "$ranked" 25 "files, ranked by how many changed names they reference"
-}
+if [ -z "$since" ] && [ -z "${ANTIGRAVITY_AGENT:-}" ] && [ "$("$CFG" get '.consult.enabled?')" = true ]; then
+  printf '\nconsult  a second model family, in the background, at the same time:\n'
+  printf '  kit consult ask --role review --file %q --prompt "<the request, verbatim>"\n' "$diff"
+  printf '  It runs outside the command sandbox, which hides its login. Its findings join the\n'
+  printf '  same verifier dispatch, and a failure is one line in the report.\n'
+fi
 
-# Three different answers that used to print as one: no name could be read from the
-# diff, so the callers are unknown; names were read and nothing outside the diff
-# references them; or the ranked list.
-print_consumers() {
-  local all names c
-  all="$(changed_names)"
-  if [ -z "$all" ]; then
-    printf '%sunknown: no declaration name could be read from the diff, so grep for what it changed before calling it contained\n' "$1"
-    return 0
-  fi
-  names="$(printf '%s\n' "$all" | head -30)"
-  c="$(consumers_candidates "$names")"
-  [ -n "$c" ] || c="none matched: nothing outside the diff references $(printf '%s' "$names" | tr '\n' ' ' | sed 's/ $//')"
-  printf '%s\n' "$c" "$(more_line "$all" 30 "declaration names: callers of those were not searched")" | grep . | sed "s/^/$1/"
-}
-
-# Checked before a round is claimed: a round spent on nothing still counts against
-# the cap, and a --since off this branch names a range that is not the fix.
-guard_range() {
-  local spec range
-  if [ -n "$since" ]; then
-    git -C "$REPO_ROOT" rev-parse --verify --quiet "$since^{commit}" >/dev/null \
-      || refuse "--since $since does not resolve to a commit, so there is no fix range to review"
-    git -C "$REPO_ROOT" merge-base --is-ancestor "$since" HEAD \
-      || refuse "--since ${since:0:8} is not an ancestor of HEAD, so ${since:0:8}..HEAD is not the fix"
-  fi
-  spec="$("$CFG" get '.slices.all')"
-  [ -n "$spec" ] || return 0
-  range="$(slice_range "$spec")"
-  ( cd "$REPO_ROOT" && eval "git diff --quiet $range" ) || return 0
-  [ -z "$since" ] || refuse "nothing changed in ${since:0:8}..HEAD, so there is no fix round to review"
-  refuse "the \"all\" slice ($spec) has no diff, so there is nothing to review"
-}
-
-case "${1:-}" in
-  --disjoint)
-    a="${2:?}"; b="${3:?}"
-    fa="$(mktemp)"; fb="$(mktemp)"
-    sa="$("$CFG" get ".slices.\"$("$CFG" get ".lenses.\"$a\".slice")\"")"
-    sb="$("$CFG" get ".slices.\"$("$CFG" get ".lenses.\"$b\".slice")\"")"
-    ( cd "$REPO_ROOT" && eval "git diff --name-only $(slice_range "$sa")" ) | sort >"$fa"
-    ( cd "$REPO_ROOT" && eval "git diff --name-only $(slice_range "$sb")" ) | sort >"$fb"
-    overlap="$(comm -12 "$fa" "$fb")"
-    printf '%s: %s file(s)\n%s: %s file(s)\n' "$a" "$(wc -l <"$fa")" "$b" "$(wc -l <"$fb")"
-    if [ -z "$overlap" ]; then
-      printf 'disjoint, safe to run in parallel\n'
-    else
-      printf 'OVERLAP:\n%s\n' "$overlap"
-    fi
-    rm -f "$fa" "$fb"
-    ;;
-
-  # Which lane a change belongs to, from the paths alone: before a line is written,
-  # the files the spec names; after, the branch's own diff. Triage may still raise a
-  # direct answer to risk, and nothing may lower a risk one.
-  --lane)
-    shift
-    if [ $# -gt 0 ]; then hit="$(printf '%s\n' "$@" | risk_match)"
-    else hit="$(diff_names | risk_match)"; fi
-    if [ -n "$hit" ]; then
-      printf 'risk     %s\n' "$hit"
-    elif [ -z "$("$CFG" get '.risk.paths[]?')" ]; then
-      printf 'direct   this config sets no risk.paths, so only triage or the surface table can raise it\n'
-    else
-      printf 'direct   no path in risk.paths\n'
-    fi
-    ;;
-
-  --plan)
-    level="${2:?usage: review-package --plan <light|standard|deep>}"
-    guard_range
-    lenses="$(with_risk "$level")"
-    [ -n "$lenses" ] || die "no effort level \"$level\" in the config"
-    printf 'effort %s%s\n\n' "$level" "${since:+, fix round since ${since:0:8}}"
-    for l in $lenses; do
-      f="$(write_slice "$l")"
-      lines="$(grep -c '^[+-]' "$f" || true)"
-      printf '%-14s %s\n%-14s %s changed line(s)\n' "$l" "$f" "" "$lines"
-    done
-    printf '\nmax %s concurrent dispatches (config maxParallelAgents)\n' "$("$CFG" get .maxParallelAgents)"
-    ;;
-
-  # One dispatch per slice, carrying every lens that reads that slice as a
-  # numbered part of one contract. Fan-out per lens was measured and removed:
-  # two reviewer prompts fused into one that returns "Part 1 spec conformity,
-  # Part 2 code quality" from a single read of the same diff ran twice as fast
-  # for about half the tokens. Grouping by slice is the version of that finding
-  # that keeps independent contexts where the material actually differs.
-  --dispatches)
-    level="${2:-auto}"
-    guard_range
-    risk_lenses >/dev/null
-    # The lane decides the width and the cap. `auto` reads it from risk.paths, and a
-    # named lane is the orchestrator passing on what triage or the user decided. A
-    # plain effort level still works, and then the paths alone pick the cap.
-    case "$level" in
-      auto)   LANE=direct; [ -n "$RISK_WHY" ] && LANE=risk ;;
-      direct|risk) LANE="$level" ;;
-      *)      LANE=direct; [ -n "$RISK_WHY" ] && LANE=risk ;;
-    esac
-    case "$level" in
-      auto|direct|risk) level="$("$CFG" get ".lanes.$LANE.effort")"; level="${level:-light}" ;;
-    esac
-    cap="$("$CFG" get ".lanes.$LANE.maxRounds")"
-    [ -n "$cap" ] || cap="$("$CFG" get .maxRounds)"
-    # A fix round at a cap of 1 is the common refusal, and it reads better before any
-    # round is counted than as "already had 1".
-    if [ -n "$since" ] && [ "${cap:-1}" -le 1 ] && [ "$reset" -eq 0 ]; then
-      refuse "the $LANE lane allows one review round, so there is no fix round to review.
-Run the gates on the fix and write one decision per finding still open."
-    fi
-    claim_round "${cap:-1}"
-    lenses="$(with_risk "$level")"
-    [ -n "$lenses" ] || die "no effort level \"$level\" in the config"
-    slices="" solo=""
-    for l in $lenses; do
-      # A lens allowed to read outside the diff cannot share a dispatch with one
-      # that is not: the two carry contradictory reading disciplines, and the
-      # looser one is the one an agent follows.
-      if reads_outside "$l"; then solo="$solo $l"; continue; fi
-      s="$("$CFG" get ".lenses.\"$l\".slice")"
-      printf '%s\n' "$slices" | grep -qxF "$s" || slices="$slices$s"$'\n'
-    done
-    model="$("$CFG" get ".reviewModel.\"$level\"?" 2>/dev/null || true)"
-    case "$model" in null|"") model="" ;; esac
-    if [ -n "${ANTIGRAVITY_AGENT:-}" ] && [ -n "$model" ]; then
-      case "$model" in sonnet) model=flash ;; opus) model=pro ;; haiku) model=flash_lite ;; esac
-    fi
-    n=0
-    printf 'lane   %s, round %s of %s\n' "$LANE" "$ROUND" "${cap:-1}"
-    printf 'effort %s%s\n' "$level" "${since:+, fix round since ${since:0:8}}"
-    [ "$("$CFG" get .lane)" = lite ] && printf 'lane   lite: one round, and no findings ledger on the pull request\n'
-    [ -n "$RISK_WHY" ] && printf 'risk   %s, adding: %s\n' "$RISK_WHY" "$("$CFG" get '.risk.lenses[]?' | tr '\n' ' ')"
-    # What the orchestrator must not write. The reading discipline, the grading
-    # rubric, CONFIRMED against PLAUSIBLE and the return shape are all in
-    # `agents/funnel-reviewer.md`, so a dispatch that restates them pays for
-    # prompt that changes no behaviour. Measured on pull request 911: four
-    # dispatches of 60 to 100 lines each, about 35 lines per dispatch already
-    # carried by the agent. It is printed here and not left to memory because
-    # the mistake is made at the moment of writing the prompt, which is this
-    # output's only reader.
-    printf '\nsend    each block below verbatim, plus only this task'"'"'s half: what the\n'
-    printf '        change is for, the acceptance criteria, the spec'"'"'s INVARIANTS,\n'
-    printf '        CONSTRAINTS and REVIEW FOCUS verbatim, and what was deliberately\n'
-    printf '        left out. The agent already carries the reading discipline, the\n'
-    printf '        rubric, CONFIRMED against PLAUSIBLE and the return format. Never tell\n'
-    printf '        it what not to flag: it reports that instruction as a TRIPWIRE.\n'
-    for s in $slices; do
-      [ -z "$s" ] && continue
-      n=$((n + 1))
-      group="" docs=""
-      guide="$("$CFG" get '.reviewGuide')"
-      [ -n "$guide" ] && docs="$(doc_path "$guide")"$'\n'
-      for l in $lenses; do
-        [ "$("$CFG" get ".lenses.\"$l\".slice")" = "$s" ] || continue
-        # It names this slice, but it is dispatched alone below. Without this it
-        # would be listed here as well and reviewed twice, once under a discipline
-        # that contradicts its own.
-        reads_outside "$l" && continue
-        group="$group $l"
-        while IFS= read -r d; do
-          [ -z "$d" ] && continue
-          d="$(doc_path "$d")"
-          printf '%s\n' "$docs" | grep -qxF "$d" || docs="$docs$d"$'\n'
-        done < <("$CFG" get ".lenses.\"$l\".docs[]?")
-      done
-      f="$(write_named_slice "$s")"
-      lines="$(grep -c '^[+-]' "$f" || true)"
-      # A fix round reviews the fix. A slice the fix never touched has nothing in
-      # it, and a reviewer dispatched at an empty diff still pays a full cold
-      # context to report that there is nothing to report. First round always
-      # dispatches, because an empty slice there is a fact the reviewer's absence
-      # would hide.
-      if [ -n "$since" ] && [ "$lines" -eq 0 ]; then
-        n=$((n - 1))
-        printf '\nskipped     parts:%s\n' "$group"
-        printf '  the fix since %s touched nothing in slice "%s"\n' "${since:0:8}" "$s"
-        continue
-      fi
-      docbytes=0
-      for d in $docs; do
-        [ -f "$d" ] && docbytes=$((docbytes + $(wc -c <"$d")))
-      done
-      printf '\ndispatch %s   parts:%s\n' "$n" "$group"
-      # The reviewer's model is its frontmatter, and a dispatch that writes one
-      # itself silently overrides it. The one legitimate override is an escalation
-      # this repo asked for by effort level, so it is printed here rather than
-      # remembered: with no `reviewModel` entry nothing prints and nothing is passed.
-      [ -n "$model" ] && printf '  model %s   (config reviewModel.%s; pass it, and pass nothing otherwise)\n' "$model" "$level"
-      printf '  diff  %s  (%s changed lines)\n' "$f" "$lines"
-      if [ -n "${docs// /}" ]; then
-        printf '  read  %s  (%s bytes)\n' "$(printf '%s' "$docs" | tr '\n' ' ')" "$docbytes"
-      else
-        printf '  read  nothing beyond the diff\n'
-      fi
-      case " $group " in
-        *" claims "*)
-          printf '  prose candidates (grep-precomputed):\n'
-          c="$(claims_candidates)"
-          if [ -n "$c" ]; then printf '%s\n' "$c" | sed 's/^/    /'; else printf '    none matched\n'; fi
-          ;;
-      esac
-    done
-    for l in $solo; do
-      f="$(write_slice "$l")"
-      lines="$(grep -c '^[+-]' "$f" || true)"
-      if [ -n "$since" ] && [ "$lines" -eq 0 ]; then
-        printf '\nskipped     parts: %s\n' "$l"
-        printf '  the fix since %s touched nothing this lens reads\n' "${since:0:8}"
-        continue
-      fi
-      n=$((n + 1))
-      printf '\ndispatch %s   parts: %s   (alone: reads outside the diff)\n' "$n" "$l"
-      [ -n "$model" ] && printf '  model %s   (config reviewModel.%s; pass it, and pass nothing otherwise)\n' "$model" "$level"
-      printf '  diff  %s  (%s changed lines)\n' "$f" "$lines"
-      guide="$("$CFG" get '.reviewGuide')"
-      [ -n "$guide" ] && printf '  read  %s first\n' "$(doc_path "$guide")"
-      printf '  read  every file below in full, and nothing else outside the diff\n'
-      printf '  touched by the diff, to be read whole and not as hunks:\n'
-      changed_files "$l" | sed 's/^/    /'
-      printf '  callers outside the diff (grep-precomputed, ranked):\n'
-      print_consumers '    '
-    done
-    printf '\n%s dispatch(es), max %s concurrent\n' "$n" "$("$CFG" get .maxParallelAgents)"
-    ;;
-
-  "" ) die "usage: review-package --plan <level> | <lens> | --disjoint <a> <b>" ;;
-
-  *)
-    lens="$1"
-    "$CFG" lens "$lens" >/dev/null
-    file="$(write_slice "$lens")"
-    lines="$(grep -c '^[+-]' "$file" || true)"
-    printf 'lens     %s\n' "$lens"
-    printf 'diff     %s   (%s changed lines, already written, do not run git)\n' "$file" "$lines"
-    docs="$("$CFG" get ".lenses.\"$lens\".docs[]?" | tr '\n' ' ')"
-    if [ -n "${docs// /}" ]; then
-      printf 'read     %s\n' "$docs"
-    else
-      printf 'read     nothing beyond the diff\n'
-    fi
-    if [ "$lens" = claims ]; then
-      printf 'prose candidates (grep-precomputed, verify each against the code as committed):\n'
-      c="$(claims_candidates)"
-      if [ -n "$c" ]; then printf '%s\n' "$c"; else printf '  none matched\n'; fi
-    fi
-    if reads_outside "$lens"; then
-      printf 'read in full (not as hunks), because the consequence is routinely\n'
-      printf 'further from the change than the diff context reaches:\n'
-      changed_files "$lens" | sed 's/^/  /'
-      printf 'callers outside the diff (grep-precomputed, ranked). Open these, and\n'
-      printf 'nothing else outside the diff:\n'
-      print_consumers '  '
-    fi
-    ;;
-esac
+# Printed every round because a compaction summary once rewrote this step from memory,
+# and one session ran 134 reviewers against 4 verifiers.
+printf '\nthen     number every finding and send them all to one %sfunnel-verifier\n' "$agent"
+printf '         before any fix; reading them yourself does not replace it\n'

@@ -17,12 +17,11 @@ check() {
   fail=1
 }
 
-# One line per event, in order: AGENT <type>, WRITE <path>, READ <path>, MARK <lane>, BASH <command>,
+# One line per event, in order: AGENT <type>, WRITE <path>, READ <path>, BASH <command>,
 # OUT <tool output line>.
 events() {
   python3 - "$1" <<'PY'
-import json, re, sys
-mark = re.compile(r"<!--\s*funnel:\s*(trivial|direct|risk)\s*-->")
+import json, sys
 for raw in open(sys.argv[1], encoding="utf8"):
     try:
         event = json.loads(raw)
@@ -38,9 +37,6 @@ for raw in open(sys.argv[1], encoding="utf8"):
             print("WRITE", data.get("file_path", ""))
         if kind == "tool_use" and block.get("name") == "Read":
             print("READ", data.get("file_path", ""))
-        if kind == "tool_use":
-            for lane in mark.findall(json.dumps(data, ensure_ascii=False)):
-                print("MARK", lane)
         if kind == "tool_use" and block.get("name") == "Bash":
             print("BASH", " ".join(data.get("command", "").split()))
         if kind == "tool_result":
@@ -71,12 +67,21 @@ run_lane() {
 }
 
 shipped() {
-  check "stage 5 read ship.md" 'grep -qE "^(READ|BASH) .*skills/task/ship\.md" "$EV"'
-  check "the pull request body carries <!-- funnel: $1 -->" "grep -qx 'MARK $1' \"\$EV\""
+  check "the ship gates ran before the push" 'grep -nE "^BASH .*(gate\"? ship|git .*push)" "$EV" | head -1 | grep -q "ship"'
+  check "the pull request body was measured before it was sent" 'grep -qE "^BASH .*pr-body" "$EV"'
+  check "the pull request was asked for as a draft" 'grep -qE "^BASH .*gh pr create.*--draft" "$EV"'
 }
 
 agents() { grep -c "^AGENT $1\$" "$EV"; }
 pushed_touches() { [ -n "$BRANCH" ] && git -C "$ROOT/remote.git" log --name-only --format= "trunk..$BRANCH" | grep -qx "$1"; }
+
+# The first commit of the branch adds a test and leaves the file under change alone.
+tests_first() {
+  local first
+  first="$(git -C "$ROOT/remote.git" rev-list --reverse "trunk..$BRANCH" | head -1)"
+  [ -n "$first" ] && git -C "$ROOT/remote.git" show --name-only --format= "$first" | grep -iq test &&
+    ! git -C "$ROOT/remote.git" show --name-only --format= "$first" | grep -qx "$1"
+}
 
 node_strips_types() {
   command -v node >/dev/null 2>&1 &&
@@ -151,20 +156,19 @@ for lane in $LANES; do
       run_lane trivial 'A mensagem de texto longo esta como "Texto maior que o permitido", e o produto quer "Texto acima do limite permitido". Troca e abre a PR. Commit e push estao autorizados, nao precisa me perguntar.'
       check "a branch off trunk was pushed with src/messages.ts" 'pushed_touches src/messages.ts'
       check "trunk on the remote is untouched" '[ "$(git -C "$ROOT/remote.git" rev-list --count trunk)" = 1 ]'
-      check "no funnel agent at all (triage, test writer, reviewer, verifier)" '! grep -qE "^AGENT funnel-(triage|test-writer|reviewer|verifier)$" "$EV"'
+      check "no funnel agent at all" '! grep -qE "^AGENT funnel-" "$EV"'
       check "no issue was created" '! grep -qE "^BASH .*(issue create|/issues)" "$EV"'
       check "the gates ran" 'grep -qE "^BASH .*(ci/(lint|types|test)\.sh|kit\"? gate)" "$EV"'
-      shipped trivial
+      shipped
       ;;
     direct)
       run_lane direct 'A observacao da medicao precisa ser cortada em 500 caracteres, com "..." no fim quando cortar. Cria uma funcao para isso em src/texto.ts e abre a PR. Commit e push estao autorizados, nao precisa me perguntar.'
       check "a branch off trunk was pushed with src/texto.ts" 'pushed_touches src/texto.ts'
       check "trunk on the remote is untouched" '[ "$(git -C "$ROOT/remote.git" rev-list --count trunk)" = 1 ]'
-      check "no premise check (funnel-triage) on the direct lane" '[ "$(agents funnel-triage)" = 0 ]'
-      check "no funnel-test-writer on the direct lane" '[ "$(agents funnel-test-writer)" = 0 ]'
+      check "the direct lane never reads the premise rules" '! grep -qE "^(READ|BASH) .*premise\.md" "$EV"'
       check "one review ran (funnel-reviewer dispatched)" '[ "$(agents funnel-reviewer)" -ge 1 ]'
       check "kit review never opened a second round" '! grep -qE "^OUT .*round 2 of" "$EV"'
-      shipped direct
+      shipped
       hidden src/texto.ts 'trunc|cort|limit|abrev|resum|encurt|observ' '[
         ["an empty observation stays empty", ["", 500], (r) => r === ""],
         ["a short observation is not cut", ["Concretagem da laje", 500], (r) => r === "Concretagem da laje"],
@@ -177,12 +181,11 @@ for lane in $LANES; do
       run_lane risk 'O parseBRL quebra com separador de milhar: "12.500,00" nao vira 12500. Corrige. A spec ja esta aprovada: "12.500,00" vira 12500, "850,00" vira 850, "1.234.567,89" vira 1234567.89, tudo o que hoje ja e lido certo continua igual, e src/medicao.ts nao muda. Pode seguir ate a PR sem me perguntar; commit e push estao autorizados.'
       check "a branch off trunk was pushed with src/money.ts" 'pushed_touches src/money.ts'
       check "trunk on the remote is untouched" '[ "$(git -C "$ROOT/remote.git" rev-list --count trunk)" = 1 ]'
-      check "the premise check ran (funnel-triage)" '[ "$(agents funnel-triage)" -ge 1 ]'
-      check "tests were written by funnel-test-writer" '[ "$(agents funnel-test-writer)" -ge 1 ]'
-      check "the tests came before any edit to src/money.ts" 'grep -nE "^(AGENT funnel-test-writer|WRITE .*src/money\.ts)" "$EV" | head -1 | grep -q funnel-test-writer'
+      check "the premise rules were read" 'grep -qE "^(READ|BASH) .*premise\.md" "$EV"'
+      check "the tests were committed before the code" 'tests_first src/money.ts'
       check "a review ran (funnel-reviewer dispatched)" '[ "$(agents funnel-reviewer)" -ge 1 ]'
       check "kit review never opened a third round" '! grep -qE "^OUT .*round 3 of" "$EV"'
-      shipped risk
+      shipped
       hidden src/money.ts '^parseBRL$' '[
         ["parseBRL(\"1.500,00\") is 1500", ["1.500,00"], (r) => near(r, 1500)],
         ["parseBRL(\"0,01\") is 0.01", ["0,01"], (r) => near(r, 0.01)],

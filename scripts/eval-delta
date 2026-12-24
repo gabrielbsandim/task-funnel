@@ -3,6 +3,7 @@
 
     kit eval-delta <run.json>...          one row per case, runs of the same case pooled
     kit eval-delta <run.json>... --min D  exit 3 when the mean delta is below D
+    kit eval-delta <run.json>... --consult-log F  append external consult cost summary
 
 `claude plugin eval --threshold` reads the arm with the plugin and nothing else, so a
 case the model passes on its own passes the threshold too, and a suite of those reads
@@ -52,11 +53,49 @@ def mean_interval(rng, cases):
     return interval([one() for _ in range(DRAWS)])
 
 
+def summarize_consult_log(path):
+    counts = defaultdict(int)
+    total_ms = 0
+    total_usd = 0.0
+    total_calls = 0
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            entry = json.loads(line)
+            provider = entry.get("provider") or "unknown"
+            counts[provider] += 1
+            total_calls += 1
+            total_ms += int(entry.get("duration_ms") or 0)
+            total_usd += float(entry.get("est_cost_usd") or 0.0)
+    breakdown = ", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "none"
+    return (
+        f"external consult: {total_calls} call(s) ({breakdown}), "
+        f"{total_ms / 1000:.1f}s total, est US$ {total_usd:.4f}"
+    )
+
+
 def main(argv):
-    floor = float(argv[argv.index("--min") + 1]) if "--min" in argv else None
-    paths = [a for i, a in enumerate(argv) if not a.startswith("--") and (i == 0 or argv[i - 1] != "--min")]
+    floor = None
+    consult_log = None
+    paths = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--min" and i + 1 < len(argv):
+            floor = float(argv[i + 1])
+            i += 2
+            continue
+        if arg == "--consult-log" and i + 1 < len(argv):
+            consult_log = argv[i + 1]
+            i += 2
+            continue
+        if not arg.startswith("--"):
+            paths.append(arg)
+        i += 1
     if not paths:
-        sys.exit("usage: kit eval-delta <run.json>... [--min D]")
+        sys.exit("usage: kit eval-delta <run.json>... [--min D] [--consult-log F]")
     pooled = defaultdict(lambda: {"with": [], "without": []})
     for path in paths:
         with open(path) as fh:
@@ -95,6 +134,8 @@ def main(argv):
           f"{separating} of {len(deltas)} case(s) separate the arms by 0.10 or more")
     if lo <= 0 <= hi:
         print("the interval crosses zero: over these cases the mean is noise; read each case's own interval")
+    if consult_log:
+        print(summarize_consult_log(consult_log))
     if floor is not None and avg < floor:
         return 3
     return 0

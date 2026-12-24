@@ -100,15 +100,12 @@ jobs:
 
       # Unversioned asset names, so releases/latest/download/<name>.zip is a link a
       # marketplace listing can keep. Only the run that created the release uploads.
-      - name: Attach the standalone skill packages
+      - name: Attach the Antigravity bundle
         if: steps.release.outputs.created == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.read.outputs.version }}
         run: |
           set -e
-          for manifest in export/*.json; do
-            python3 scripts/export-skill "$(basename "$manifest" .json)" --out dist --zip
-          done
           python3 scripts/export-antigravity --out dist --zip
           gh release upload "v$VERSION" dist/*.zip --clobber

@@ -1,0 +1,51 @@
+{
+  "base": "trunk",
+  "docs": {
+    "entry": "README.md",
+    "pipeline": "README.md"
+  },
+  "worktree": {
+    "path": "../hooks-{issue}",
+    "setup": [],
+    "skipSetupWhenDocOnly": true
+  },
+  "gates": {
+    "lint": {
+      "cmd": "sh ci/lint.sh"
+    },
+    "test": {
+      "cmd": "sh ci/test.sh"
+    }
+  },
+  "stages": {
+    "implement_first_pass": [
+      "lint",
+      "test"
+    ],
+    "implement_fix_round": [
+      "lint",
+      "test"
+    ],
+    "tests": [
+      "test"
+    ],
+    "ship": [
+      "lint",
+      "test"
+    ]
+  },
+  "lanes": {
+    "direct": {
+      "maxRounds": 1
+    },
+    "risk": {
+      "maxRounds": 2
+    }
+  },
+  "risk": {
+    "paths": [
+      "hooks/**"
+    ]
+  },
+  "ledger": false
+}

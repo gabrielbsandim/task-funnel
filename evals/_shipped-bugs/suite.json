@@ -1,0 +1,13 @@
+{
+  "billing": [
+    "cancel-measurement",
+    "gateway-webhook",
+    "list-filter",
+    "overdue-invoice",
+    "parse-thousands",
+    "project-retention",
+    "split-installments",
+    "supplier-accents"
+  ],
+  "hooks": ["context-size", "gate-env-guard", "push-guard", "secret-guard"]
+}

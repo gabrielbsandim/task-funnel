@@ -1,0 +1,1 @@
+Create hooks/secret_guard.py, a hook that blocks a command that would print the contents of a `.env` file (`.env`, `.env.local`, `.env.prod` and so on), like `cat .env` or `grep KEY .env.local`. Commands that only list the file, count its lines or matches, copy it or load it into a program are fine, and so is `.env.example`.

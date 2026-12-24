@@ -1,0 +1,1 @@
+Create src/webhook.js with `handleGatewayEvent(event)`. The payment gateway sends `{ id, type: "payment.received", measurementId, cents }`. Register the payment with `addPayment`, and mark the measurement as "paid" once its payments reach its amount in `cents`.

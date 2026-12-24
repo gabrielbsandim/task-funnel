@@ -101,10 +101,41 @@ with tempfile.TemporaryDirectory() as repo:
         ('git commit -m "wip" && npx tsc --noEmit', BLOCK),
         ('echo "run kit gate" && npx tsc --noEmit', BLOCK),
         ('bash -c "npx tsc --noEmit"', BLOCK),
+        ("timeout 300 npx tsc --noEmit", BLOCK),
+        ('pgrep -af "vitest|tsc"', PASS),
+        ("ps aux | grep tsc", PASS),
+        ("which tsc node", PASS),
+        ("command -v tsc", PASS),
+        ("which tsc && npx tsc --noEmit", BLOCK),
+        ("ls node_modules/.bin/tsc", PASS),
+        ("node_modules/.bin/tsc --noEmit", BLOCK),
+        ("pnpm exec tsc --noEmit", BLOCK),
+        ("git log --grep tsc", PASS),
+        ("npm install -D tsc", PASS),
     ]:
         equivalent(f"gate-env: {cmd[:52]}", "gate-env.py", {**bash(cmd), "cwd": repo}, want)
     equivalent("gate-env: a repo without config constrains nothing", "gate-env.py",
                {**bash("npx tsc --noEmit"), "cwd": tempfile.gettempdir()}, PASS)
+
+with tempfile.TemporaryDirectory() as repo:
+    os.makedirs(os.path.join(repo, ".git"))
+    os.makedirs(os.path.join(repo, ".claude"))
+    with open(os.path.join(repo, ".claude", "funnel.config.json"), "w") as fh:
+        json.dump({"gates": {"test": {"cmd": "TZ=UTC pnpm test"}, "lint": {"cmd": "FOO=1 npm run lint"}}}, fh)
+    for cmd, want in [
+        ("pnpm test", BLOCK),
+        ("pnpm --filter web test", BLOCK),
+        ("npm run lint -- --fix", BLOCK),
+        ("TZ=UTC pnpm test", PASS),
+        ("npm install", PASS),
+        ("npm ci", PASS),
+        ("npm run dev", PASS),
+        ("npm --version", PASS),
+        ("git add test", PASS),
+        ("test -f package.json", PASS),
+        ("rm -rf test", PASS),
+    ]:
+        equivalent(f"gate-env, a package script: {cmd}", "gate-env.py", {**bash(cmd), "cwd": repo}, want)
 
 print("== env-guard, through the dispatcher")
 for cmd, want in [
@@ -124,6 +155,9 @@ for cmd, want in [
     (f"grep -c DATABASE_URL {D}", PASS),
     (f"wc -l {D}", PASS),
     (f"cat {D}.example", PASS),
+    # Searching code for the variable, not the file.
+    ("grep -rn 'process\\" + D + ".STRIPE' src", PASS),
+    ("grep -rn 'process\\" + D + f"' src && cat {D}", BLOCK),
     # No trigger substring at all: the prefilter must not invent one.
     ("npm test", PASS),
     ("cat README.md", PASS),
@@ -238,9 +272,10 @@ for name, payload, want, env in [
     ("general-purpose with opus", agent_call("general-purpose", "opus"), BLOCK, None),
     ("general-purpose with sonnet", agent_call("general-purpose", "sonnet"), PASS, None),
     ("general-purpose with haiku", agent_call("general-purpose", "haiku"), PASS, None),
+    ("a fork, which cannot take a model", agent_call("fork"), PASS, None),
     ("Explore without model", agent_call("Explore"), PASS, None),
     ("funnel-reviewer without model", agent_call("task-funnel:funnel-reviewer"), PASS, None),
-    ("funnel-triage without model", agent_call("task-funnel:funnel-triage"), PASS, None),
+    ("funnel-verifier without model", agent_call("task-funnel:funnel-verifier"), PASS, None),
     ("KIT_AGENT_GUARD=off allows flagship", agent_call("general-purpose"), PASS, {"KIT_AGENT_GUARD": "off"}),
 ]:
     equivalent(f"agent-guard: {name}", "agent-guard.py", payload, want, env)

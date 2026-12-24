@@ -120,6 +120,34 @@ for cmd, want in [
     # The long flags belong to grep, not to whatever else is on the line.
     ("cat .env --count", BLOCK),
     ("cat .env --files-with-matches", BLOCK),
+    # The shell drops the backslash, a redirect needs no reader, and a path may hold a space.
+    ("cat \\.env", BLOCK),
+    ("cat ./\\.env.local", BLOCK),
+    ("grep -rn 'process\\.env' src", PASS),
+    ("grep -rn process\\.env src", PASS),
+    ("echo $(<.env)", BLOCK),
+    ("while read l; do echo $l; done < .env", BLOCK),
+    ("diff .env .env.example", BLOCK),
+    ("git diff --no-index /dev/null .env", BLOCK),
+    ("dd if=.env", BLOCK),
+    ("paste .env", BLOCK),
+    ("cat .envrc", BLOCK),
+    ('cat "/home/x/My Docs/.env"', BLOCK),
+    # Naming the file is not reading it.
+    ("cat .env.production.example", PASS),
+    ("cat .env.local.sample", PASS),
+    ("ls -a | grep .env", PASS),
+    ("git status --short | grep .env", PASS),
+    ("grep -n '.env' .gitignore", PASS),
+    ("grep -rn foo . --exclude=.env", PASS),
+    ('git commit -m "docs: cat .env is blocked"', PASS),
+    ("cat > notes.md <<'EOF'\nnever cat .env here\nEOF", PASS),
+    # The pattern is skipped once, and only the pattern.
+    ("grep -A 3 KEY .env", BLOCK),
+    ("grep -e KEY .env", BLOCK),
+    ("grep --regexp=KEY .env", BLOCK),
+    ("grep -rn KEY --include .env .", BLOCK),
+    ("grep .env .env", BLOCK),
 ]:
     check(f"env-guard: {cmd}", run("env-guard.py", bash(cmd)), want)
 
@@ -189,7 +217,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ("skip marker added", edit(test_file, "it(", "it.skip("), BLOCK),
         ("xit added", edit(test_file, "it(", "xit("), BLOCK),
         ("pytest skip added", edit(test_file, "it(", "@pytest.mark.skip\nit("), BLOCK),
-        ("every assertion removed", write(test_file, 'it("adds", () => {})\n'), BLOCK),
+        ("every assertion of a fragment removed", write(test_file, 'it("adds", () => {})\n'), PASS),
         ("threshold lowered", write(cfg, "export default { test: { coverage: { thresholds: { lines: 70 } } } }\n"), BLOCK),
         ("no-verify in a file", write(src, "run('git push --no-verify')\n"), BLOCK),
         ("git push --no-verify", bash("git push --no-verify origin HEAD"), BLOCK),
@@ -206,6 +234,33 @@ with tempfile.TemporaryDirectory() as tmp:
         ("ordinary test run", bash("npm test"), PASS),
         ("-n on a later line", bash("git commit -qam x" + chr(10) + "grep " + "-n foo src"), PASS),
         ("-f on a later line", bash("git push origin HEAD" + chr(10) + "rm " + "-f out.log"), PASS),
+        # A worktree session names the checkout, and flags come in clusters.
+        ("force push with -C", bash("git -C /x push --force"), BLOCK),
+        ("no-verify push with -C", bash("git -C /x push --no-verify"), BLOCK),
+        ("no-verify commit with -C", bash("git -C /x commit --no-verify -m a"), BLOCK),
+        ("-n in a commit cluster", bash("git commit -anm x"), BLOCK),
+        ("-f in a push cluster", bash("git push -uf origin x"), BLOCK),
+        ("a + refspec", bash("git push origin +main"), BLOCK),
+        ("hooks path emptied for one push", bash("git -c core.hooksPath=/dev/null push"), BLOCK),
+        ("a dry run", bash("git push -n origin x"), PASS),
+        ("lease with if-includes", bash("git push --force-if-includes --force-with-lease origin x"), PASS),
+        ("a message glued to -m", bash("git commit -mfinal"), PASS),
+        ("a branch name with -f inside", bash("git push origin feat/a-fix"), PASS),
+        ("a -C path and an ordinary push", bash("git -C /x push -u origin feat/a"), PASS),
+        ("the rule itself, in prose", write(os.path.join(tmp, "CLAUDE.md"), "Never run `git push --no-verify`.\n"), PASS),
+        ("a line that already had it", edit(src, "run('git push --no-verify')", "run('git push --no-verify') // x"), PASS),
+        ("a second skip", edit(test_file, "it.skip('a')", "it.skip('a'); it.skip('b')"), BLOCK),
+        ("a skipped chain", edit(test_file, "test.describe(", "test.describe.skip("), BLOCK),
+        ("skipIf that is always true", edit(test_file, "it(", "it.skipIf(true)("), BLOCK),
+        ("skipIf on a condition", edit(test_file, "it(", "it.skipIf(process.platform === 'win32')("), PASS),
+        ("xfail added", edit("/r/tests/test_a.py", "def test_a", "@pytest.mark.xfail\ndef test_a"), BLOCK),
+        ("skip in a test folder's README", write(os.path.join(tmp, "tests", "README.md"), "Never use it.only here\n"), PASS),
+        ("a skip that is not a test's", edit(test_file, "a", 'items.skip("a")'), PASS),
+        ("threshold removed", edit(cfg, "lines: 90", ""), BLOCK),
+        ("threshold in JSON", edit("/r/jest.config.json", '"lines": 90', '"lines": 50'), BLOCK),
+        ("fail_under", edit("/r/.coveragerc", "fail_under = 90", "fail_under = 50"), BLOCK),
+        ("a decimal threshold", edit(cfg, "lines: 90.5", "lines: 90.1"), BLOCK),
+        ("lines in a component", edit("/r/src/coverage-report.tsx", "lines: 90", "lines: 10"), PASS),
     ]
     for name, payload, want in cases:
         check(f"protect-tests: {name}", run("protect-tests.py", payload), want)
@@ -221,6 +276,8 @@ for name, payload, env, want in [
     ("docs path not exempt by default", write("/tmp/x/docs/a.md", f"a {DASH} b"), None, BLOCK),
     ("exemption is opt-in and matches", write("/tmp/x/docs/a.md", f"a {DASH} b"), {"NO_EM_DASH_EXEMPT": "/docs/"}, PASS),
     ("exemption is opt-in and misses", write("/tmp/x/docs/a.md", f"a {DASH} b"), {"NO_EM_DASH_EXEMPT": "/never-matches/"}, BLOCK),
+    ("a notebook cell", {"tool_name": "NotebookEdit", "tool_input": {
+        "notebook_path": "/tmp/x/a.ipynb", "new_source": f"a {DASH} b"}}, None, BLOCK),
     # A hook that flags its own source is a hook nobody can maintain.
     ("its own source", write(hook_src, open(hook_src, encoding="utf8").read()), None, PASS),
 ]:
@@ -278,7 +335,7 @@ with tempfile.TemporaryDirectory() as tmp:
     lite = os.path.join(tmp, "lite")
     os.makedirs(os.path.join(lite, ".claude"))
     with open(os.path.join(lite, ".claude", "funnel.config.json"), "w") as fh:
-        json.dump({"lane": "lite", "prBody": {"max": 300, "commentMax": 2000}}, fh)
+        json.dump({"ledger": False, "prBody": {"max": 300, "commentMax": 2000}}, fh)
     plain = os.path.join(tmp, "plain")
     os.makedirs(plain)
 
@@ -288,6 +345,10 @@ with tempfile.TemporaryDirectory() as tmp:
     def jira(text, cwd=plain):
         return {"tool_name": "mcp__atlassian__addCommentToJiraIssue", "cwd": cwd,
                 "tool_input": {"issueIdOrKey": "ABC-1", "commentBody": text}}
+
+    for name, size in (("slack.md", 640), ("past.md", 700)):
+        with open(os.path.join(plain, name), "w") as fh:
+            fh.write("## Why\n\n" + ("word " * 200)[:size] + "\n")
 
     for name, payload, want in [
         ("a body PATCHed from a file", at(f"gh api repos/o/r/pulls/5 -X PATCH -F body=@{long_body}"), BLOCK),
@@ -301,49 +362,21 @@ with tempfile.TemporaryDirectory() as tmp:
         ("a long comment POSTed through the API", at(f"gh api repos/o/r/issues/5/comments -f body='{mid}'"), BLOCK),
         ("a long Jira comment", jira(mid), BLOCK),
         ("a one-line Jira comment", jira(short), PASS),
-        ("a lite repo refuses a top-level comment", at(f"gh pr comment 5 --body '{short}'", lite), BLOCK),
+        ("a repo with ledger false refuses a top-level comment", at(f"gh pr comment 5 --body '{short}'", lite), BLOCK),
         ("and the same through the API", at(f"gh api repos/o/r/issues/5/comments -f body='{short}'", lite), BLOCK),
         ("unless it answers a person", at(f"KIT_REPLY=1 gh pr comment 5 --body '{short}'", lite), PASS),
         ("a reply inside a review thread is not top level", at(f"gh api repos/o/r/pulls/comments/9/replies -f body='{short}'", lite), PASS),
-        ("a lite repo still takes a Jira comment", jira(short, lite), PASS),
+        ("a repo with ledger false still takes a Jira comment", jira(short, lite), PASS),
         ("the repo config's commentMax raises the comment budget", jira(mid, lite), PASS),
         ("the repo config's max lowers the body budget", at(f"gh pr create --body '{small}'", lite), BLOCK),
         ("that body fits the default", at(f"gh pr create --body '{small}'"), PASS),
-    ]:
-        check(f"pr-body-gate: {name}", run("pr-body-gate.py", payload), want)
-
-# The lane marker. A session that ran the task skill must mark its body, because
-# an unmarked pull request is counted as off the funnel; a session that never ran
-# the skill is never asked, or the off-funnel side of that comparison gets a marker.
-print("\n== pr-body-gate, the lane marker")
-with tempfile.TemporaryDirectory() as tmp:
-    funnel_run = os.path.join(tmp, "funnel.jsonl")
-    with open(funnel_run, "w", encoding="utf8") as fh:
-        fh.write(json.dumps({"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "name": "Skill", "input": {"skill": "task-funnel:task", "args": "fix"}}]}}) + "\n")
-    slash_run = os.path.join(tmp, "slash.jsonl")
-    with open(slash_run, "w", encoding="utf8") as fh:
-        fh.write(json.dumps({"type": "user", "message": {"content": "<command-name>/task-funnel:task</command-name>"}}) + "\n")
-    plain_run = os.path.join(tmp, "plain.jsonl")
-    with open(plain_run, "w", encoding="utf8") as fh:
-        fh.write(json.dumps({"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "name": "Skill", "input": {"skill": "task-funnel:investigate"}}]}}) + "\n")
-    unmarked = "Fecha #1. O botao passa a dizer Salvar."
-    marked = unmarked + " <!-- funnel: direct -->"
-
-    def pr(body, transcript, verb="create"):
-        return {**bash(f"gh pr {verb} --body '{body}'"), "transcript_path": transcript}
-
-    for name, payload, want in [
-        ("a funnel run with no marker", pr(unmarked, funnel_run), BLOCK),
-        ("a funnel run started by the slash command", pr(unmarked, slash_run), BLOCK),
-        ("a funnel run that marked its lane", pr(marked, funnel_run), PASS),
-        ("the trivial lane marks itself too", pr(unmarked + " <!-- funnel: trivial -->", funnel_run), PASS),
-        ("an edit that drops the marker", pr(unmarked, funnel_run, "edit 7"), BLOCK),
-        ("a session that never ran the skill is not asked", pr(unmarked, plain_run), PASS),
-        ("no transcript fails open", bash(f"gh pr create --body '{unmarked}'"), PASS),
-        ("a transcript that is gone fails open", pr(unmarked, os.path.join(tmp, "gone.jsonl")), PASS),
-        ("a comment carries no marker", {**bash(f"gh pr comment 5 --body '{unmarked}'"), "transcript_path": funnel_run}, PASS),
+        ("a section inside the slack kit pr-body gives", at("gh pr create --body-file slack.md"), PASS),
+        ("a section past the slack", at("gh pr create --body-file past.md"), BLOCK),
+        ("a long review", at(f"gh pr review 5 --comment --body '{mid}'"), BLOCK),
+        ("a long issue comment", at(f"gh issue comment 5 --body '{mid}'"), BLOCK),
+        ("an issue comment where the ledger is off", at(f"gh issue comment 5 --body '{short}'", lite), PASS),
+        ("a search for the command", at('grep -rn "gh pr comment" docs', lite), PASS),
+        ("a commit message naming it", at('git commit -m "docs: gh pr comment is refused"', lite), PASS),
     ]:
         check(f"pr-body-gate: {name}", run("pr-body-gate.py", payload), want)
 

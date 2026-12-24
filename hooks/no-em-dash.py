@@ -42,6 +42,8 @@ def new_text(tool_input: dict) -> str:
         return tool_input.get("content") or ""
     if "new_string" in tool_input:  # Edit
         return tool_input.get("new_string") or ""
+    if "new_source" in tool_input:  # NotebookEdit
+        return tool_input.get("new_source") or ""
     if "edits" in tool_input:  # batched Edit
         return "\n".join(
             (e or {}).get("new_string") or "" for e in tool_input.get("edits") or []

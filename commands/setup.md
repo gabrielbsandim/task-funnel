@@ -1,11 +1,11 @@
 ---
 description: One-time setup for task-funnel in this environment, then a per-repo config check
 argument-hint: "[--repo]"
-allowed-tools: Bash(kit doctor), Bash(kit config init), Bash(kit config check), Bash(kit board --discover), Read
+allowed-tools: Bash(kit doctor), Bash(kit config init), Bash(kit config check), Bash(kit screens:*), Bash(kit board --discover), Read
 ---
 
-Set up task-funnel here. Do the steps in order and stop at the first one that
-fails, reporting what failed and the one command that fixes it.
+Set up task-funnel here, in order. When a step fails, report what failed and the one
+command that fixes it.
 
 1. Put `kit` on PATH:
 
@@ -23,7 +23,8 @@ fails, reporting what failed and the one command that fixes it.
    kit doctor
    ```
 
-   `git` and `jq` are required. `gh` is required only for the GitHub Projects
+   Stop only when `git` or `jq` is missing. What it says about the config and the
+   documents is what step 3 fixes. `gh` is required only for the GitHub Projects
    board adapter, and it needs the `project` scope: `gh auth refresh -s project`.
    `az` is only for Azure DevOps.
 
@@ -35,11 +36,15 @@ fails, reporting what failed and the one command that fixes it.
    kit config check
    ```
 
-   Then walk the file with the user and fill in the four things a default cannot
-   guess: the base branch, the gate commands this repo actually has, the review
-   slices (which paths are source and which are tests), and the document set per
-   lens. `kit config check` fails on a slice or gate that does not exist, so run
-   it after every edit.
+   Then walk the file with the user and fill in the three things a default cannot
+   guess: the base branch, the gate commands this repo actually has, and
+   `risk.paths`, the files where a wrong line costs money, data or access. Run
+   `kit config check` after every edit.
+
+   When the repository has screens, turn the browser on: `browser.enabled`, the `start`
+   command, the `baseUrl` with the port it really uses, `screenGlobs`, and `browser.routes`
+   when the router is not file based. Prove it with `kit screens --probe --route /`, which
+   opens that page and prints what it measured.
 
 4. If the repo uses a board, discover the ids rather than asking for them:
 

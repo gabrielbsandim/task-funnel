@@ -1,0 +1,1 @@
+Create hooks/gate_env.py. A project can have a `gates.json` in its root (the payload's `cwd`), like `{"types": "NODE_OPTIONS=--max-old-space-size=6144 npx tsc --noEmit"}`. When a gate starts with variable assignments, the hook blocks a command that runs the same tool (here `tsc`) without those assignments, and names the gate in the message.

@@ -80,6 +80,9 @@ def main():
         return
     if not isinstance(payload, dict):
         return
+    # A subagent's compaction is handed the parent's transcript, whose messages it never saw.
+    if payload.get("agent_id"):
+        return
     path = payload.get("transcript_path")
     if not isinstance(path, str) or not os.path.isfile(path):
         return

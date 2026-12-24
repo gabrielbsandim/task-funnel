@@ -34,6 +34,10 @@ import sys
 import time
 
 LISTED = 15
+# A topic can hold whole checkouts: 660,000 files under one root made this hook hit its
+# 15 s timeout, and print nothing, in 362 of 714 session starts.
+COUNTED = 2000
+PRUNE_SECONDS = 4
 HANDOFF_TEMPLATE = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "templates", "handoff.md")
 
@@ -45,27 +49,39 @@ def ttl_seconds():
         return 7 * 86400
 
 
-def last_use(topic):
-    newest = 0.0
+def stats(topic):
     for base, _, files in os.walk(topic):
         for name in files:
             try:
-                st = os.stat(os.path.join(base, name))
+                yield os.stat(os.path.join(base, name))
             except OSError:
                 continue
-            newest = max(newest, st.st_mtime, st.st_atime)
-    return newest
+
+
+def in_use(topic, cutoff, deadline):
+    """True at the first file read or written since the cutoff, and when time runs out:
+    a topic is only deleted once every file in it has been looked at. A topic with no
+    file yet is as old as its folder."""
+    empty = True
+    for st in stats(topic):
+        empty = False
+        if max(st.st_mtime, st.st_atime) >= cutoff or time.monotonic() > deadline:
+            return True
+    if not empty:
+        return False
+    try:
+        return os.stat(topic).st_mtime >= cutoff
+    except OSError:
+        return False
 
 
 def last_change(topic):
     newest, count = 0.0, 0
-    for base, _, files in os.walk(topic):
-        for name in files:
-            try:
-                newest = max(newest, os.stat(os.path.join(base, name)).st_mtime)
-            except OSError:
-                continue
-            count += 1
+    for st in stats(topic):
+        newest = max(newest, st.st_mtime)
+        count += 1
+        if count == COUNTED:
+            break
     return newest, count
 
 
@@ -77,9 +93,10 @@ def subdirs(path):
 
 
 def prune(root, now, ttl):
+    deadline = time.monotonic() + PRUNE_SECONDS
     for repo in subdirs(root):
         for topic in subdirs(repo):
-            if now - last_use(topic) <= ttl:
+            if in_use(topic, now - ttl, deadline):
                 continue
             shutil.rmtree(topic, ignore_errors=True)
         try:
@@ -107,7 +124,7 @@ def topics_text(folder, now):
         marked = ", has handoff.md" if os.path.isfile(os.path.join(topic, "handoff.md")) else ""
         rows.append((changed, count, os.path.basename(topic), marked))
     rows.sort(reverse=True)
-    return [f"- {name}/ ({count} files, last change {int((now - changed) // 3600)}h ago{marked})"
+    return [f"- {name}/ ({count}{'+' if count == COUNTED else ''} files, last change {int((now - changed) // 3600)}h ago{marked})"
             for changed, count, name, marked in rows[:LISTED]]
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse on Bash: blocks any command that prints a secret-bearing file.
+"""PreToolUse on Bash: blocks the usual commands that print a secret-bearing file.
 
 A permission deny rule on Read(**/.env*) covers the file tool. It does not cover
 the shell, which is the path that actually leaks: `cat .env`, `grep KEY .env.local`,
@@ -15,9 +15,13 @@ Two families of file are covered:
   a HubSpot private-app token sat in plain text in `~/.claude.json`, outside
   every deny rule, because the rules were written for `.env` and nothing else.
 
-The lookbehind on ENVFILE is the whole trick. Without it, `process.env.TIMEOUT` in
+The lookbehind on DOTENV is the whole trick. Without it, `process.env.TIMEOUT` in
 a source file matches the pattern and every script that reads an environment
-variable gets blocked, which is how a guard gets disabled within a day.
+variable gets blocked, which is how a guard gets disabled within a day. The second one
+covers a search for that code, which escapes the dot: 18 of 26 blocks in 15 days.
+
+It is a net for the ordinary slip, not a wall: `python3 -c "open('.env')"` passes. The
+sandbox and a Read() deny rule are the wall.
 
 Exit 2 blocks and returns stderr to the model as a correction.
 
@@ -34,6 +38,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from shell_text import executed  # noqa: E402
+
 # Utilities that print file contents. The word boundaries are not decoration:
 # without them `od` matches inside "modo", `nl` inside "only" and `cut` inside
 # "shortcut", so any sentence near a covered filename blocks. That stayed
@@ -41,7 +48,7 @@ import sys
 # and surfaced the hour `.claude.json` joined the list.
 READERS = (
     r"(?<![\w.-])(cat|bat|less|more|head|tail|nl|od|xxd|strings|grep|rg|egrep|fgrep|awk|sed|cut"
-    r"|sort|uniq|tee|base64|jq|yq|printenv|env)(?![\w-])"
+    r"|sort|uniq|tee|base64|jq|yq|printenv|env|diff|paste|dd|perl)(?![\w-])"
 )
 # `cp` and `mv` were in that list until 0.9.10 and are deliberately not. This guard
 # exists for one property, stated in the docstring: contents do not enter context.
@@ -52,7 +59,7 @@ READERS = (
 # risk and is a different one: it belongs to a rule about where a file may land,
 # not to a rule about what reaches the transcript.
 # .env, .env.local, .env.prod, but never .env.example / .sample / .template / .dist.
-DOTENV = r"(?<![\w.])\.env(?![\w-]*\.?(example|sample|template|dist))(\.[A-Za-z0-9_-]+)?\b"
+DOTENV = r"(?<![\w.])(?<!\w\\)\.env(?:rc)?(?![\w.-]*(?:example|sample|template|dist))(?:\.[A-Za-z0-9_-]+)*\b"
 # Agent config that carries an inline `env` block per MCP server.
 AGENTCFG = r"(?<![\w.])(?:\.(?:claude|mcp)|mcp_config)\.json\b"
 ENVFILE = r"(?:" + DOTENV + r"|" + AGENTCFG + r")"
@@ -80,14 +87,45 @@ ALLOW = [
 SUBSTITUTION = r"\$\(|`|<\("
 
 
+# `executed` drops a quoted word with a space in it, and a path can be one.
+SPACED_PATH = re.compile(r"[\"']([^\"'\n]*\s[^\"'\n]*/[^\"'\s/]+)[\"']")
+EXCLUDE = re.compile(r"\s(?:--exclude(?:-dir)?[= ]|(?:-g|--glob)[= ]!)\S+")
+# grep flags whose value is the next word, and the ones whose value is the pattern.
+GREP_VALUED = re.compile(r"^(?:-[A-Za-z]*[ABCmf]|--(?:include|max-count|context|file|glob|type)|-[gt])$")
+GREP_PATTERN = re.compile(r"^(?:-[A-Za-z]*e|--regexp)$")
+
+
 def segments(cmd: str) -> list:
-    """The shell's own boundaries.
+    """One entry per command the shell runs, without what is only text.
 
     ALLOW used to be tested against the whole command, so `grep -l x && cat .env`
-    presented one allowed clause and carried a second that read the file. The blocking
-    side already refused to cross `|;&`; only the allowing side did.
+    presented one allowed clause and carried a second that read the file.
     """
-    return re.split(r"[|;&\n]+", cmd)
+    joined = SPACED_PATH.sub(lambda m: re.sub(r"\s", "_", m.group(1)), cmd)
+    return [EXCLUDE.sub(" ", s) for s in executed(joined).split("\n")]
+
+
+def without_pattern(segment: str) -> str:
+    """The segment with a grep's pattern taken out: `ls | grep .env` reads no such file."""
+    words = segment.split()
+    if not words or not re.fullmatch(GREP, os.path.basename(words[0])):
+        return segment
+    named = any(GREP_PATTERN.match(w) or w.startswith("--regexp=") for w in words)
+    kept, index = words[:1], 1
+    while index < len(words):
+        word, index = words[index], index + 1
+        if GREP_PATTERN.match(word):
+            index += 1
+            continue
+        if GREP_VALUED.match(word):
+            kept += [word, *words[index:index + 1]]
+            index += 1
+            continue
+        if named or word.startswith("-"):
+            kept.append(word)
+            continue
+        named = True
+    return " ".join(kept)
 
 
 def checkouts(cwd: str) -> list:
@@ -149,7 +187,7 @@ def check(payload: dict) -> int:
         return 0
     risky = [
         s
-        for s in segments(cmd)
+        for s in map(without_pattern, segments(cmd))
         if re.search(covered, s)
         and not (not re.search(SUBSTITUTION, s) and any(re.search(p, s) for p in ALLOW))
     ]
@@ -158,6 +196,7 @@ def check(payload: dict) -> int:
     if any(
         re.search(READERS + r"[^|;&]*" + covered, s)
         or re.search(r"^\s*(source|\.)\s+\S*" + covered, s)
+        or re.search(r"<\s*\S*" + covered, s)
         for s in risky
     ):
         sys.stderr.write(

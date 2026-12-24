@@ -20,18 +20,13 @@ cost of the two mistakes is not symmetric here: a long body is a long read, and
 a blocked `gh pr create` is a funnel that cannot finish.
 
 Since 0.15.0 it also covers the other ways the same prose gets out. A body set with
-`gh api .../pulls/N -X PATCH` is a body. A `gh pr comment`, a comment POSTed through
-`gh api`, and a Jira comment written through an Atlassian MCP tool are comments, on
+`gh api .../pulls/N -X PATCH` is a body. A `gh pr comment`, `gh pr review` or
+`gh issue comment`, a comment POSTed through `gh api`, and a Jira comment written through an Atlassian MCP tool are comments, on
 the tighter budget a comment gets. And in a repo whose config sets `ledger` to false,
 a top-level pull request comment is refused outright unless the command carries
 `KIT_REPLY=1`, which says it answers a person: in such a repo the body is the only
 text, and a comment is where the overflow went the moment the body was measured.
 Budgets come from the repo config's `prBody`, and the environment still wins.
-
-A body written by a session that ran the task skill must end with the
-lane marker, `<!-- funnel: direct -->` and its siblings, because `kit escapes` reads
-an unmarked pull request as work done off the funnel. A session that never ran the
-skill is not asked for one, so the off-funnel side of that comparison stays honest.
 
 Exit 2 blocks and returns stderr to the model as a correction.
 """
@@ -45,8 +40,12 @@ import shlex
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from shell_text import executed  # noqa: E402
+
 CREATE = re.compile(r"\bgh\s+pr\s+(create|edit)\b")
-COMMENT = re.compile(r"\bgh\s+pr\s+comment\b")
+COMMENT = re.compile(r"\bgh\s+(?:pr\s+(?:comment|review)|issue\s+comment)\b")
+PR_COMMENT = re.compile(r"\bgh\s+pr\s+comment\b")
 API = re.compile(r"\bgh\s+api\b")
 PR_ENDPOINT = re.compile(r"(^|/)pulls/[\w{}]+/?$")
 COMMENT_ENDPOINT = re.compile(
@@ -59,13 +58,6 @@ SEPARATORS = {"|", "||", "&&", ";", "&"}
 VALUED = {"-H", "--header", "-q", "--jq", "-t", "--template", "-p", "--preview",
           "--hostname", "--cache"}
 DEFAULTS = {"max": 2000, "sectionMax": 600, "commentMax": 1000}
-LANE_MARK = re.compile(r"<!--\s*funnel:\s*(trivial|direct|risk)\s*-->")
-TASK_SKILL = re.compile(
-    r'"skill"\s*:\s*"(?:[\w-]+:)?task"'
-    r"|<command-name>/?(?:[\w-]+:)?task</command-name>"
-    r"|/skills/task/SKILL\.md\b"
-    r"|<USER_REQUEST>\s*/(?:[\w-]+:)?task\b"
-)
 
 
 def load_pr_body():
@@ -77,8 +69,11 @@ def load_pr_body():
     return module
 
 
-def read(path):
-    if not path or path == "-" or not os.path.isfile(path):
+def read(path, cwd=None):
+    if not path or path == "-":
+        return None
+    path = os.path.join(cwd or "", path)
+    if not os.path.isfile(path):
         return None
     try:
         with open(path, encoding="utf-8") as handle:
@@ -87,7 +82,7 @@ def read(path):
         return None
 
 
-def body_from(cmd):
+def body_from(cmd, cwd):
     """(text, where) for the body a `gh pr` command would post, or (None, None).
 
     Returns None wherever the answer is not certain, which includes a body file
@@ -101,11 +96,11 @@ def body_from(cmd):
     for index, token in enumerate(tokens):
         nxt = tokens[index + 1] if index + 1 < len(tokens) else None
         if token in ("--body-file", "-F") and nxt:
-            text = read(nxt)
+            text = read(nxt, cwd)
             return (text, nxt) if text is not None else (None, None)
         if token.startswith("--body-file="):
             path = token.split("=", 1)[1]
-            text = read(path)
+            text = read(path, cwd)
             return (text, path) if text is not None else (None, None)
         if token in ("--body", "-b") and nxt is not None:
             return nxt, "--body"
@@ -114,7 +109,7 @@ def body_from(cmd):
     return None, None
 
 
-def api_request(cmd):
+def api_request(cmd, cwd):
     """(endpoint, method, body) for a `gh api` call, body None when it cannot be read."""
     try:
         tokens = shlex.split(cmd, comments=False)
@@ -137,7 +132,7 @@ def api_request(cmd):
             continue
         if token in ("-f", "--raw-field", "-F", "--field") and "=" in nxt:
             key, value = nxt.split("=", 1)
-            fields[key] = read(value[1:]) if token in ("-F", "--field") and value.startswith("@") else value
+            fields[key] = read(value[1:], cwd) if token in ("-F", "--field") and value.startswith("@") else value
             index += 1
             continue
         if token == "--input":
@@ -150,12 +145,12 @@ def api_request(cmd):
             endpoint = token
     body = fields.get("body")
     if body is None and source:
-        body = json_body(source)
+        body = json_body(source, cwd)
     return endpoint, method or ("POST" if fields or source else "GET"), body
 
 
-def json_body(path):
-    text = read(path)
+def json_body(path, cwd):
+    text = read(path, cwd)
     if text is None:
         return None
     try:
@@ -176,16 +171,17 @@ def classify(payload):
     if tool.endswith(JIRA_COMMENT):
         text = args.get("commentBody")
         return ("comment", text, "Jira comment", False) if isinstance(text, str) else None
-    cmd = args.get("command") or ""
-    if CREATE.search(cmd):
-        text, where = body_from(cmd)
+    cmd, cwd = args.get("command") or "", payload.get("cwd")
+    run = executed(cmd)
+    if CREATE.search(run):
+        text, where = body_from(cmd, cwd)
         return ("body", text, where, False) if text is not None else None
-    if COMMENT.search(cmd):
-        text, where = body_from(cmd)
-        return ("comment", text, where or "gh pr comment", True)
-    if not API.search(cmd):
+    if COMMENT.search(run):
+        text, where = body_from(cmd, cwd)
+        return ("comment", text, where or "gh comment", bool(PR_COMMENT.search(run)))
+    if not API.search(run):
         return None
-    endpoint, method, text = api_request(cmd)
+    endpoint, method, text = api_request(cmd, cwd)
     if not endpoint:
         return None
     if method == "PATCH" and PR_ENDPOINT.search(endpoint):
@@ -193,17 +189,6 @@ def classify(payload):
     if method == "POST" and COMMENT_ENDPOINT.search(endpoint):
         return ("comment", text, endpoint, bool(TOP_LEVEL.search(endpoint)))
     return None
-
-
-def ran_task_skill(transcript):
-    """True when this session invoked the task skill. Unreadable means no."""
-    if not transcript or not os.path.isfile(transcript):
-        return False
-    try:
-        with open(transcript, encoding="utf-8", errors="replace") as handle:
-            return any(TASK_SKILL.search(line) for line in handle)
-    except OSError:
-        return False
 
 
 def settings(cwd):
@@ -249,26 +234,23 @@ def check(payload: dict) -> int:
         return 2
     if text is None:
         return 0
-    if kind == "body" and not LANE_MARK.search(text) and ran_task_skill(payload.get("transcript_path")):
-        sys.stderr.write(
-            "Blocked: this session ran the task skill, so the pull request body ends with the\n"
-            "lane marker, `<!-- funnel: direct -->`, `<!-- funnel: risk -->` or\n"
-            "`<!-- funnel: trivial -->`. `kit lane` prints the lane. Without it `kit escapes`\n"
-            "counts this pull request as work done off the funnel.\n")
-        return 2
     try:
         pr_body = load_pr_body()
-        m = pr_body.measure(text, pr_body.find_template(None) if kind == "body" else None)
+        paths = [os.path.join(payload.get("cwd") or "", p) for p in pr_body.TEMPLATE_PATHS]
+        template = next((p for p in paths if os.path.exists(p)), None)
+        m = pr_body.measure(text, template if kind == "body" else None)
     except Exception:
         return 0
     total, section = budget(config, kind)
+    # The same slack `kit pr-body` gives, so a body it approves is never refused here.
+    limit = section * pr_body.SECTION_SLACK if kind == "body" else section
     over = []
     if m["written"] > total:
         over.append(
             f"{m['written']} characters of prose, {m['words']} words, "
             f"over the {total} budget by {m['written'] - total}"
         )
-    if m["worst"] and m["worst"][1] > section:
+    if m["worst"] and m["worst"][1] > limit:
         over.append(
             f'section "{m["worst"][0]}" is {m["worst"][1]} characters, '
             f"over the {section} cap by {m['worst'][1] - section}"
@@ -280,7 +262,7 @@ def check(payload: dict) -> int:
     lines += [f"  {line}" for line in over]
     lines.append("  by section, largest first:")
     for name, size in sorted(m["sections"], key=lambda x: -x[1])[:6]:
-        mark = "  <-- over the cap" if size > section else ""
+        mark = "  <-- over the cap" if size > limit else ""
         lines.append(f"    {size:>6}  {name}{mark}")
     lines.append(
         "  Cut, do not move: what does not fit is left out, not posted somewhere else.\n"

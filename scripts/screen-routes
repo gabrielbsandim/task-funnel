@@ -4,12 +4,12 @@
     screen-routes            a table: file, route, how the route was found
     screen-routes --json     the same, for a dispatch to consume
     screen-routes --base X   override the base ref
-    screen-routes --preflight  can a browser lens run here at all, before one is sent
-    screen-routes --check F    does every artifact the lens's return in file F cites exist
+    screen-routes --preflight  can the screens be opened here at all
+    screen-routes --probe    start the app, open those routes in a real browser and print what
+                             is measurably wrong on them; --route /x measures that one instead
 
-The browser lens needs URLs, and the diff only has file paths. Guessing the URL
-in the dispatch prompt is how a lens ends up proving the wrong screen, or the
-login page, so the mapping is computed here and the agent is handed the answer.
+A browser needs URLs, and the diff only has file paths. Guessing the URL is how the
+wrong screen gets proven, or the login page, so the mapping is computed here.
 
 A component is not a route. Reaching one means walking the import graph upward
 until a router entry point is found, which is why this is a graph walk and not a
@@ -17,13 +17,18 @@ path rewrite. Files whose route cannot be established are reported as unresolved
 rather than dropped: an unproven screen has to be visible.
 """
 import glob
+import hashlib
 import json
 import os
 import re
+import signal
 import socket
 import stat
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 from urllib.parse import urlparse
 
 KIT_BIN = os.path.dirname(os.path.abspath(__file__))
@@ -35,6 +40,7 @@ IMPORT_RE = re.compile(
 # is [[...slug]]. All three carry the parameter name in the same place.
 DYNAMIC_RE = re.compile(r"^\[{1,2}(?:\.\.\.)?([^\]]+)\]{1,2}$")
 MAX_DEPTH = 8
+WRAPPERS = ("layout", "template", "error", "loading", "not-found")
 DEFAULT_SCREEN_GLOBS = ["src/app/**", "src/features/**", "src/components/**"]
 DEFAULT_EXCLUDE_GLOBS = ["src/app/api/**", "*/tests/*", "*.test.*", "*.spec.*"]
 
@@ -126,6 +132,21 @@ def is_entry(path, app_dir, entry_names):
     return os.path.basename(path) in entry_names
 
 
+def pages_below(path, app_dir, entry_names, repo_root):
+    """The entry files a layout, template or error boundary wraps, shallowest first.
+
+    The router renders them by position, not by import, so the import walk ends here.
+    """
+    if not path.startswith(app_dir.rstrip("/") + "/") or os.path.splitext(os.path.basename(path))[0] not in WRAPPERS:
+        return []
+    found = [
+        os.path.relpath(os.path.join(at, name), repo_root)
+        for at, _, names in os.walk(os.path.join(repo_root, os.path.dirname(path)))
+        for name in names if name in entry_names
+    ]
+    return sorted(found, key=lambda p: (p.count(os.sep), "[" in p, p))
+
+
 def route_of(entry, app_dir, route_params):
     """The URL an app-router entry file answers on, and the params still missing."""
     rel = os.path.relpath(os.path.dirname(entry), app_dir)
@@ -168,7 +189,7 @@ def matches(path, globs):
 
 
 
-# Every way a screen lens came back NOT PROVEN for a reason that was never the change,
+# Every way a browser run came back NOT PROVEN for a reason that was never the change,
 # checked before it is sent. Measured over 70 lens runs: 14 never reached a screen,
 # most on "Browser is already in use" from a profile another session held, the rest
 # on a session that could not log in or a server that was not up.
@@ -213,15 +234,21 @@ def preflight(repo_root, browser):
         if unread and name not in known:
             continue
         say(name in known, "%s %s" % (name, "is set" if name in known else
-                                    "is in neither the environment nor the env file, so the lens cannot log in"))
+                                    "is in neither the environment nor the env file, so the screen check cannot log in"))
 
+    # Playwright names a profile after the folder its session started in, so a browser that
+    # another project has open is no obstacle here.
+    shared = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], repo_root).strip()
+    own = {hashlib.sha256(p.encode()).hexdigest()[:7] for p in (repo_root, os.path.dirname(shared))}
     for lock in glob.glob(os.path.expanduser("~/.cache/ms-playwright*/mcp-*/SingletonLock")):
+        if os.path.dirname(lock).rsplit("-", 1)[-1] not in own:
+            continue
         try:
             pid = int(os.readlink(lock).rsplit("-", 1)[-1])
             os.kill(pid, 0)
         except (OSError, ValueError):
             continue
-        say(False, "the browser profile %s is held by pid %d; close that browser or the lens "
+        say(False, "the browser profile %s is held by pid %d; close that browser or the check "
                    "fails with \"already in use\"" % (os.path.dirname(lock), pid))
 
     url = urlparse(browser.get("baseUrl") or "http://localhost:3000")
@@ -237,14 +264,128 @@ def preflight(repo_root, browser):
         owner = port_owner(port)
         if owner is None:
             say(True, "port %d answers; could not tell which checkout serves it, so check before "
-                      "trusting what the lens sees" % port)
+                      "trusting what the screen check sees" % port)
         else:
             mine = owner == repo_root or owner.startswith(repo_root + os.sep)
             say(mine, "port %d is served from %s%s" % (port, owner, "" if mine else
-                ", not this checkout: the lens would review that build"))
+                ", not this checkout: the screen check would measure that build"))
     print("\n%s" % ("ready" if not blocked else "%d blocker(s): fix them or skip the browser half "
                                                   "and say so in the report" % len(blocked)))
     return 3 if blocked else 0
+
+
+def answers(url):
+    try:
+        with urllib.request.urlopen(url, timeout=5) as got:
+            return got.status < 500
+    except urllib.error.HTTPError as err:
+        return err.code < 500
+    except OSError:
+        return False
+
+
+def env_values(start, repo_root, names):
+    """The login the config names, read here so its value reaches no command line and no output."""
+    values = {n: os.environ[n] for n in names if n in os.environ}
+    found = re.search(r"--env-file[= ](\S+)", start)
+    if not found:
+        return values
+    try:
+        with open(os.path.join(repo_root, found.group(1).strip("'\""))) as fh:
+            rows = [line.strip().removeprefix("export ").split("=", 1) for line in fh if "=" in line]
+    except OSError:
+        return values
+    return {**{k.strip(): v.strip().strip("'\"") for k, v in rows if k.strip() in names}, **values}
+
+
+def bring_up(repo_root, browser, log):
+    """(process or None, error). None means the app was already up, and it stays up."""
+    ready = browser.get("baseUrl", "http://localhost:3000").rstrip("/") + browser.get("readyPath", "/")
+    if answers(ready):
+        return None, ""
+    if not browser.get("start"):
+        return None, "%s does not answer and browser.start is not set" % ready
+    app = subprocess.Popen(browser["start"], shell=True, cwd=repo_root, stdout=log, stderr=log, start_new_session=True)
+    limit = time.monotonic() + int(browser.get("readyTimeout", 120))
+    while time.monotonic() < limit and app.poll() is None:
+        if answers(ready):
+            return app, ""
+        time.sleep(0.3)
+    why = "exited with %s" % app.returncode if app.poll() is not None else "did not answer in time"
+    take_down(app)
+    return None, "browser.start %s; its output is in %s" % (why, log.name)
+
+
+def take_down(app):
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(app.pid, sig)
+        except OSError:
+            return
+        time.sleep(0.5)
+
+
+def probe(repo_root, browser, payload, as_json):
+    routes = [r["route"] for r in payload["visit"]]
+    if not routes:
+        print("skip     no changed screen has a route to open")
+        return 0
+    out = os.path.join(repo_root, browser.get("artifactsDir", ".playwright-mcp"), "probe")
+    os.makedirs(out, exist_ok=True)
+    auth, start = browser.get("auth") or {}, browser.get("start") or ""
+    names = [auth.get(k) for k in ("userEnv", "passEnv")]
+    values = env_values(start, repo_root, [n for n in names if n])
+    plan = {"baseUrl": browser.get("baseUrl") or "http://localhost:3000", "routes": routes, "out": out,
+            "viewports": browser.get("viewports") or [{"width": 390, "height": 844}, {"width": 1440, "height": 900}],
+            "auth": {"loginPath": auth.get("loginPath"), "user": values.get(names[0]), "pass": values.get(names[1])}}
+    with open(os.path.join(out, "app.log"), "w") as log:
+        app, error = bring_up(repo_root, browser, log)
+        if error:
+            print("BLOCK    " + error)
+            return 3
+        try:
+            got = subprocess.run(["node", "--no-warnings", os.path.join(KIT_BIN, "screen-probe.mjs")],
+                                 input=json.dumps(plan), capture_output=True, text=True, timeout=600)
+        except (OSError, subprocess.TimeoutExpired) as err:
+            print("BLOCK    the probe did not run: %s" % err)
+            return 3
+        finally:
+            if app:
+                take_down(app)
+    if got.returncode != 0:
+        print("BLOCK    " + (got.stderr.strip() or "the probe failed"))
+        return 3
+    report = json.loads(got.stdout)
+    report["blocked"] = payload["blocked"]
+    report["droppedByCap"] = payload["droppedByCap"]
+    if as_json:
+        print(json.dumps(report, indent=2))
+        return 0
+    print_probe(report)
+    return 0
+
+
+def print_probe(report):
+    if report["login"]:
+        print("login    " + report["login"])
+    total = 0
+    for route in report["routes"]:
+        if route.get("blocked"):
+            print("blocked  %s: %s" % (route["route"], route["blocked"]))
+            continue
+        total += len(route["findings"])
+        print("opened   %s, %d finding(s)" % (route["route"], len(route["findings"])))
+        for f in route["findings"]:
+            print("  %-20s %s  [%s]" % (f["rule"], f["what"], ", ".join(str(w) for w in f["widths"])))
+        for note in route["notes"]:
+            print("  note                 " + note)
+        for shot in route["shots"]:
+            print("  shot                 " + os.path.relpath(shot, os.getcwd()))
+    for r in report["blocked"]:
+        print("blocked  %s: %s" % (r["file"], ", ".join("needs {%s}" % m for m in r["missingParams"]) or r["via"]))
+    for r in report["droppedByCap"]:
+        print("dropped  %s, by browser.maxRoutes" % r)
+    print("\n%d finding(s). Measured, not judged: one the change did not cause goes in the report." % total)
 
 
 def port_owner(port):
@@ -271,50 +412,9 @@ def port_owner(port):
                 return None
     return None
 
-ARTIFACT = re.compile(r"[\w./~-]+\.(?:png|jpe?g|webp|yml|yaml)\b")
-IMAGE_MAGIC = (b"\x89PNG", b"\xff\xd8\xff", b"RIFF")
-
-
-def check_artifacts(report_path, roots):
-    """Exit 0 when every artifact the lens cites is on disk, 3 otherwise.
-
-    A screen lens that says PROVEN carries the authority of having looked, and its
-    screenshots are the only part of that a person can check. A path that is not on
-    disk, or an image that is not an image, means the claim was written without it.
-    """
-    try:
-        text = open(report_path, encoding="utf-8").read()
-    except OSError as err:
-        print(f"cannot read {report_path}: {err}", file=sys.stderr)
-        return 2
-    cited = sorted(set(ARTIFACT.findall(text)))
-    missing = []
-    for path in cited:
-        found = next((c for c in [os.path.expanduser(path)] + [os.path.join(r, path) for r in roots]
-                      if os.path.isfile(c) and os.path.getsize(c) > 0), None)
-        image = path.rsplit(".", 1)[-1] in ("png", "jpg", "jpeg", "webp")
-        if found and image and not open(found, "rb").read(4).startswith(IMAGE_MAGIC):
-            found = None
-        print(f"{'ok     ' if found else 'MISSING'} {path}")
-        if not found:
-            missing.append(path)
-    if not cited:
-        print("NO ARTIFACTS: the return cites no screenshot or snapshot, so nothing it says was seen can be checked")
-        return 3
-    if missing:
-        print(f"{len(missing)} of {len(cited)} cited artifact(s) missing: what rests on them is NOT PROVEN")
-        return 3
-    print(f"{len(cited)} cited artifact(s) on disk")
-    return 0
-
 
 def main():
     argv = sys.argv[1:]
-    if "--check" in argv:
-        report = argv[argv.index("--check") + 1] if argv.index("--check") + 1 < len(argv) else ""
-        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
-        here = top.stdout.strip() if top.returncode == 0 else os.getcwd()
-        sys.exit(check_artifacts(report, [here, os.path.join(here, ".playwright-mcp"), os.getcwd()]))
     as_json = "--json" in argv
     base_override = None
     if "--base" in argv:
@@ -325,6 +425,9 @@ def main():
     browser = cfg.get("browser") or {}
     if "--preflight" in argv:
         sys.exit(preflight(repo_root, browser))
+    if "--route" in argv:
+        named = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--route"]
+        sys.exit(probe(repo_root, browser, {"visit": [{"route": n} for n in named], "blocked": [], "droppedByCap": []}, as_json))
     app_dir = browser.get("appDir", "src/app")
     entry_names = tuple(browser.get("entryFiles") or ["page.tsx", "page.ts", "page.jsx", "page.js"])
     globs = browser.get("screenGlobs") or DEFAULT_SCREEN_GLOBS
@@ -335,13 +438,9 @@ def main():
     base = base_override or cfg.get("base", "main")
     base_ref = base if "/" in base else "origin/" + base
 
-    changed = [
-        line
-        for line in run(
-            ["git", "diff", "--name-only", base_ref + "...HEAD"], repo_root
-        ).splitlines()
-        if line
-    ]
+    fork = run(["git", "merge-base", base_ref, "HEAD"], repo_root).strip()
+    changed = run(["git", "diff", "--name-only", "--diff-filter=d", fork], repo_root).splitlines()
+    changed += run(["git", "ls-files", "--others", "--exclude-standard"], repo_root).splitlines()
     screens = [
         f
         for f in changed
@@ -379,6 +478,13 @@ def main():
                             "missingParams": missing,
                         })
                         continue
+                    wrapped = pages_below(node, app_dir, entry_names, repo_root)
+                    routes = [(page, *route_of(page, app_dir, route_params)) for page in wrapped]
+                    routes = [r for r in routes if not r[2]] or routes
+                    if routes:
+                        page, route, missing = routes[0]
+                        found.append({"file": path, "route": route, "via": page, "missingParams": missing})
+                        continue
                     for importer in sorted(edges.get(node, ())):
                         if importer not in seen:
                             seen.add(importer)
@@ -410,12 +516,17 @@ def main():
         "baseUrl": browser.get("baseUrl", ""),
         "enabled": bool(browser.get("enabled", False)),
     }
+    if "--probe" in argv and not payload["enabled"]:
+        print("skip     browser.enabled is false; `--route /x` measures one route anyway")
+        return 0
+    if "--probe" in argv:
+        return probe(repo_root, browser, payload, as_json)
     if as_json:
         print(json.dumps(payload, indent=2))
         return 0
 
     if not screens:
-        print("no screen files changed against %s, the browser lens has nothing to prove" % base_ref)
+        print("no screen files changed against %s, the screen check has nothing to prove" % base_ref)
         return 0
     print("base            %s" % base_ref)
     print("changed screens %d" % len(screens))

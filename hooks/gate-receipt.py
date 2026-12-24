@@ -23,7 +23,23 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-GATE = re.compile(r"\bkit\s+gate\b|/scripts/gate\b")
+sys.path.insert(0, HERE)
+from shell_text import SHELLS, executed, program  # noqa: E402
+
+# `kit gate` by name, by full path, or through a variable that holds the path.
+KIT = re.compile(r"^(?:\S*/)?kit$|^\$\{?\w+\}?$|^\$\{?\w+\}?/\S*kit$")
+
+
+def ran_gate(command):
+    for segment in executed(command).split("\n"):
+        words = program(segment)
+        if words and os.path.basename(words[0]) in SHELLS:
+            words = words[1:]
+        if not words:
+            continue
+        if words[0].endswith("/scripts/gate") or words[1:2] == ["gate"] and KIT.match(words[0]):
+            return True
+    return False
 
 
 def phase_gate():
@@ -89,7 +105,7 @@ def pending(entries, is_code):
                 found = checkout_of(path) if is_code(path) else None
                 if found:
                     last[found] = path
-            elif name == "Bash" and GATE.search(args.get("command") or ""):
+            elif name == "Bash" and ran_gate(args.get("command") or ""):
                 last.clear()
     return last
 

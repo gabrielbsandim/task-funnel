@@ -17,7 +17,6 @@ set -euo pipefail
 
 BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CFG="$BIN_DIR/funnel-config"
-REPO_ROOT="$("$CFG" root)"
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 note() { printf '%s\n' "$*" >&2; }
@@ -76,6 +75,7 @@ if [ "$action" = discover ]; then
   exit 0
 fi
 
+[ "$issue" != 0 ] || { note "no issue, so no card to move"; exit 0; }
 [ -f "$BOARD" ] || { note "no $board_path, skipping the board move"; exit 0; }
 provider="$(jq -r '.provider // "none"' "$BOARD")"
 [ -n "$issue" ] || die "--issue is required"
@@ -137,7 +137,7 @@ case "$provider" in
     # prevent: the next cycle can see that something is being worked on and not by whom.
     # Only on the way in. Review does not change who owns the work, and Todo has no owner
     # yet by definition. Set "assignOnProgress": false in board.json to turn this off.
-    if [ "$status" = in_progress ] && [ "$(jq -r '.assignOnProgress // true' "$BOARD")" = true ]; then
+    if [ "$status" = in_progress ] && [ "$(jq -r '.assignOnProgress != false' "$BOARD")" = true ]; then
       who="$(jq -r '.assignee // empty' "$BOARD")"
       [ -n "$who" ] || who="$(gh api user --jq .login 2>/dev/null || true)"
       if [ -n "$who" ]; then

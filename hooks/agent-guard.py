@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PreToolUse guard against expensive un-scoped flagship subagent dispatches.
 
-Blocks generic `Agent`/`Task` (`general-purpose`, empty type, `self`, `fork`) and
+Blocks generic `Agent`/`Task` (`general-purpose`, empty type, `self`) and
 Antigravity `invoke_subagent` (`self`) dispatches unless they declare a smaller
 model (`sonnet`/`haiku` or `flash`/`flash_lite`) or belong to a scoped agent
 (`Explore`, `Plan`, `research`, `task-funnel:*`, etc.).
@@ -14,7 +14,8 @@ import json
 import os
 import sys
 
-GENERIC_TYPES = {"", "general-purpose", "self", "fork"}
+# `fork` is not here: a fork always runs on the session's model and takes no other.
+GENERIC_TYPES = {"", "general-purpose", "self"}
 CHEAPER_TOKENS = ("sonnet", "haiku", "flash")
 
 

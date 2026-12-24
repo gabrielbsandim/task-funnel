@@ -38,17 +38,9 @@ cat > .claude/funnel.config.json <<'CFG'
     "tests": ["test"],
     "ship": ["lint", "types", "test"]
   },
-  "slices": {
-    "src": "origin/trunk...HEAD -- src",
-    "all": "origin/trunk...HEAD"
-  },
-  "lenses": {
-    "correctness": { "slice": "src", "docs": [] }
-  },
-  "effort": { "light": ["correctness"], "standard": ["correctness"], "deep": ["correctness"] },
   "lanes": {
-    "direct": { "effort": "light", "maxRounds": 1 },
-    "risk": { "effort": "deep", "maxRounds": 2 }
+    "direct": { "maxRounds": 1 },
+    "risk": { "maxRounds": 2 }
   },
   "risk": { "paths": ["src/lib/auth.ts"] },
   "browser": {

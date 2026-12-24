@@ -1,91 +1,84 @@
 # task-funnel
 
-[![Version](https://img.shields.io/badge/Version-v0.25.0-blue.svg)](https://github.com/gabrielbsandim/task-funnel/releases)
-[![Platform](https://img.shields.io/badge/Supported%20By-Claude%20Code%20%7C%20Antigravity-6B46C1.svg)]()
+[![Version](https://img.shields.io/badge/Version-v0.26.0-blue.svg)](https://github.com/gabrielbsandim/task-funnel/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-**Give Claude Code or Antigravity a task. Get back a verified pull request you can trust.**
-
-A delivery funnel plugin that turns `"fix this"` or an issue number into an isolated git worktree branch, runs your real project checks (lint, types, tests), subjects the code to an adversarial review whose findings must survive refutation, and opens a clean draft PR while advancing your project board.
-
-When a change touches critical paths (money, permissions, multi-tenancy, database schemas), **task-funnel stops for your explicit approval on the specification before a single line of production code is written.**
+**Give Claude Code or Antigravity a task. Get back a reviewed draft pull request.**
 
 ```bash
 /task-funnel:task 575
+/task-funnel:task "the export ignores the date filter"
 ```
 
----
+It is the development process you would otherwise ask for step by step: a branch in its own
+worktree, your real checks, a review in a clean context, a look at the screen in a browser, a short
+pull request, the card moved on the board. You do not have to remember to ask.
 
-## How It Works: Dynamic Risk Lanes
+## How a task runs
 
-Rather than treating every task with the same heavy ceremony or letting agents run wild on sensitive code, `task-funnel` classifies work into three lanes based on your repository's configured `risk.paths`:
+The lane depends on what the change can break, not on its size. Your repository names its
+own dangerous paths, and a match always wins.
 
-```
-                    ┌────────────────────────┐
-                    │ Issue / Task / Prompt  │
-                    └───────────┬────────────┘
-                                │
-                        [Risk Evaluator]
-                                │
-        ┌───────────────────────┼───────────────────────┐
-        ▼                       ▼                       ▼
-  [Trivial Lane]          [Direct Lane]            [Risk Lane]
-(Copy, typos, docs)     (Standard features)   (Money, auth, schema)
-        │                       │                       │
-   Direct Edit             Short Spec              Premise Check
-        │                       │                       │
-   Your Checks             Implementation        ╔═════════════════════╗
-        │                       │                ║ STOP FOR APPROVAL   ║
-        │                  Your Checks           ║ (Spec & Plan)       ║
-        │                       │                ╚══════════┬══════════╝
-        │                 1-Round Review                    │
-        │                 (Refutation gate)            Tests First
-        │                       │                           │
-        │                       │                     Implementation
-        │                       │                           │
-        │                       │                      Your Checks
-        │                       │                           │
-        │                       │                   5-Lens Review
-        │                       │                   (2 Refutation rounds)
-        └───────────────────────┼───────────────────────────┘
-                                ▼
-               ┌─────────────────────────────────┐
-               │ Isolated Git Worktree Branch    │
-               │ Passes All Gates & Tests        │
-               │ Board Updated + Draft PR Opened │
-               └─────────────────────────────────┘
-```
+| | trivial | direct | risk |
+| :--- | :--- | :--- | :--- |
+| For | a copy string, a config value | behaviour: most features and fixes | money, permissions, tenancy, stored data, shared contracts |
+| Spec | one line | 3 to 5 lines, shown | the premise is checked in the code, the spec is shown, and it stops only for a decision that is yours |
+| Tests | the ones it breaks | with the code | written and committed before the code |
+| Review | none | one reader, then a verifier | the same, plus a second look at the fix |
+| A changed screen | | opened in a browser, measured and used once | the same |
 
-| Lane | Best For | Verification Pipeline |
-| :--- | :--- | :--- |
-| **`trivial`** | Typos, copy strings, documentation, config tweaks | Code edit → Runs repo checks → Pushes branch & draft PR. |
-| **`direct`** | Standard features, helpers, routine bugfixes | Short spec → Code edit → Runs repo checks → 1-round refutation review → Draft PR. |
-| **`risk`** | Payments, permissions, tenancy, migrations, shared APIs | Premise verification → Spec written & **waits for human approval** → Tests written first → Code edit → 5-lens adversarial review (up to 2 refutation rounds) → Draft PR. |
+Three things hold:
 
----
+- **Checks run through one door.** `kit gate` runs your commands and writes a receipt for that exact
+  tree, so the same code is never checked twice, and a turn that
+  used the edit tools on code and ran no check is stopped.
+- **A finding must survive.** Where there is a review, a second agent tries to refute every review finding against
+  the code. Only what it confirms is fixed. How often that second agent is right was not measured.
+- **Nothing is merged unless you ask.** The task ends in a draft pull request.
 
-## Measured Performance: Why Use It?
+## Does it work?
 
-Measured per lane across identical models, prompts, and codebases using `claude plugin eval --ablation with-without`:
+What was measured, and what it does not show. Method and limits are in
+[`docs/evidence.md`](docs/evidence.md).
 
-| Task Category | Bare Claude Code | With task-funnel |
-| :--- | :--- | :--- |
-| **Trivial Task** (copy fix) | Skips repo checks in 3 of 8 runs (**0.95**) | Runs checks every time, 8 of 8 (**1.00**)<br>*(+$0.12, +13s)* |
-| **Simple Task** (helper function) | Writes code, passes (**1.00**) | Writes code, runs checks, adds verified review (**1.00**)<br>*(+$0.12, -1s)* |
-| **Risky Task** (payment/rule fix) | Edits code without checks: **0.08** accuracy | Checks premise, stops for human spec approval: **1.00** accuracy<br>*(+$0.33, +63s)* |
+| What you want | What was measured |
+| :--- | :--- |
+| The process runs without being asked | the harder of three test tasks: plain Claude did 4 of the 7 steps, leaving out the review, the draft and the board (6 of 7 in the other two, no review). With the plugin, 7 of 7 in all three. A fourth task, on an earlier build, stopped after 1 of 6 steps to ask a question and was not run again |
+| Bugs caught in review | 36 of 41 known bugs in 26 real commits, with a one-paragraph version of this review, against 19 for the last build before the rewrite |
+| The right thing gets built | in 30 of 82 risky tasks a separate agent, since removed, found the request or the first draft false before any code. The session that replaced it raised the same facts in 5 of 5 replays |
+| Errors stopped before a commit | 94 of 123 failed checks were real errors, 18 of them in shipped code. One red check was read as green and committed |
+| Screens that hold up | on 247 pages, the browser probe saw 60 of the 67 pages with low contrast that an external detector flags, and 3 it does not |
+| Short pull requests | on one repository 17 of 17 were over the budget while it was only written down; now a hook refuses them |
+| Less time and money | the same three tasks cost 39% less and took 47% less time than with an earlier, unreleased build of this rewrite that had five agents, one run a task |
 
-### Key Guarantees
+**The review.** 26 real commits from four private repositories, with 41 bugs this plugin's
+earlier reviews had already found:
 
-1. **Worktree Isolation:** Work always runs in an independent git worktree (`.claude/worktrees/`). Your current checkout is never altered or dirtied.
-2. **Refutation Review:** Every review finding is assigned to an independent agent instructed to refute the finding. Only bugs that reliably reproduce are allowed to trigger a fix cycle.
-3. **Budget & Loop Caps:** Review loops are strictly capped. A test suite never runs twice on identical code hashes (saving up to 359s per push).
-4. **Predictable Autonomy:** Stops only where human judgment is strictly necessary: approving the spec for high-risk logic, splitting tasks exceeding PR scope, and final PR review.
+| Reviewer | Known bugs found | US$ a change | Minutes |
+| :--- | ---: | ---: | ---: |
+| **the shape task-funnel uses now** (one reader with the spec, Opus 5.6) | **36 of 41** | 1.31 | 1.6 |
+| the last build before the rewrite, a little ahead of 0.25.0 (five specialised readers, Opus 5.5) | 19 of 41 | 2.69 | 1.7 |
+| `/code-review high` (Opus 5.5, without the spec) | 26 of 41 | 1.41 | 4.6 |
 
----
+The first row is the reader alone, without the verifier or the spec's own cost. The test counts
+bugs only: the old readers reported more false documentation (43 claims against 17, not verified).
+The reviewer file that ships ran on six of the 26 commits: 16 of 17 known bugs, against 14 for the
+paragraph measured above, one run each. Part of it is a newer model. On the same Opus 5.5 the new shape finds 29, and that is a tie with
+`/code-review` and with asking Claude for a review in one sentence (24). So the plugin does not
+review better than a good request does: it makes that request every time, with the spec, and checks the answer.
 
-## Installation
+**What it does not do.**
 
-### Claude Code
+- **Safer code than Claude alone: not proven.** On 38 tasks of the SusVibes security benchmark, version
+  0.25.0 delivered 24 safe solutions and plain Claude 26, a tie. On our own test tasks plain Claude passed
+  every hidden check too.
+- **It costs more than no process.** The harder test task cost US$ 0.66 in 2 minutes with plain Claude and
+  US$ 1.67 in 6 minutes with the plugin.
+- **A good process document goes far.** Six lines in the repository's own guide also got 7 of 7 steps, for
+  US$ 1.00. What the plugin adds to that is every repository at once, the hooks that refuse
+  instead of advise, the premise rules, and a review that is checked.
+
+## Install
 
 ```bash
 claude plugin marketplace add gabrielbsandim/task-funnel
@@ -93,74 +86,45 @@ claude plugin install task-funnel@task-funnel
 /task-funnel:setup
 ```
 
-### Antigravity
+For Antigravity, clone the repository and run `./task-funnel/scripts/kit setup`. It puts `kit`
+on your `PATH` and installs the bundle.
+
+You need Linux or macOS, `git`, `jq`, `python3` and an authenticated `gh`.
+
+## Configure a repository
 
 ```bash
-git clone https://github.com/gabrielbsandim/task-funnel.git
-./task-funnel/scripts/kit setup
+kit config init      # writes .claude/funnel.config.json
+kit config check     # checks the base branch, the documents and that every stage names a real gate
 ```
-
-`kit setup` symlinks `kit` onto your `PATH` and installs the Antigravity bundle under `~/.gemini/config/plugins/task-funnel`.
-
-> **Prerequisites:** Linux or macOS, `git`, `jq`, `python3`, and `gh` (GitHub CLI authenticated).
-
----
-
-## Slash Commands
-
-| Command | Purpose |
-| :--- | :--- |
-| `/task-funnel:task <id\|prompt>` | Full delivery pipeline: spec, tests, code, review, and draft PR. |
-| `/task-funnel:brief <request>` | Turns a loose request into a precise prompt grounded in the code, approved before it runs. |
-| `/task-funnel:investigate <query>` | Read-only codebase diagnosis. Delivers verified evidence with zero edits. |
-| `/task-funnel:ship` | Packages committed branch work through review into a clean draft PR. |
-| `/task-funnel:review` | Runs an adversarial, refutation-backed review against any external diff, branch, or PR. |
-| `/task-funnel:backlog` | Grooms your open board: groups related issues, links epics, suggests release batches. |
-| `/task-funnel:note <text>` | Captures durable architectural facts into a local Markdown knowledge vault. |
-| `/task-funnel:dream [n]` | Reviews the last sessions side by side and proposes rule and memory changes with evidence from two or more of them, applied only on approval. |
-
----
-
-## Repository Configuration
-
-`task-funnel` adapts to any language or stack via a single root configuration file: `.claude/funnel.config.json`.
-
-```bash
-kit config init      # Generates a starting template tailored to your repo
-kit config check     # Validates commands, branch references, and paths
-```
-
-Example configuration excerpt:
 
 ```json
 {
+  "base": "main",
   "gates": {
-    "test": "pnpm test",
-    "lint": "pnpm lint",
-    "typecheck": "pnpm typecheck"
+    "lint": { "cmd": "pnpm lint" },
+    "types": { "cmd": "pnpm typecheck" },
+    "test": { "cmd": "pnpm test" }
   },
-  "risk": {
-    "paths": ["src/billing/**", "src/auth/**", "prisma/schema.prisma"]
-  }
+  "stages": {
+    "implement_first_pass": ["lint", "types", "test"],
+    "implement_fix_round": ["types", "test"],
+    "ship": ["lint", "types", "test"]
+  },
+  "risk": { "paths": ["src/billing/**", "src/auth/**", "prisma/schema.prisma"] }
 }
 ```
 
----
+The browser, the board (GitHub Projects; Jira and Azure DevOps are written but unverified) and
+every other key are in [`docs/reference.md`](docs/reference.md).
 
-## Privacy & Security
+## Privacy
 
-- **Zero Telemetry:** No analytics or external event tracking.
-- **Direct Remotes:** Branches and pull requests interact exclusively with your configured git remote and GitHub API using your local `gh` credentials.
-- See [`docs/reference.md#what-it-runs-writes-and-sends`](docs/reference.md#what-it-runs-writes-and-sends) for a complete audit of executed commands and filesystem access.
-
----
-
-## Documentation
-
-- [`docs/reference.md`](docs/reference.md): Comprehensive guide: CLI usage, browser testing, board integrations (GitHub Projects, Jira, Azure DevOps), and agent models.
-- [`evals/README.md`](evals/README.md): Benchmark methodology and steps to reproduce ablation studies.
-
----
+No telemetry. Branches and pull requests go to your own remote with your own `gh` login.
+`kit consult`, a second opinion from another model family, is off until a repository turns it on; it
+then sends that repository's code to Google (`agy`) or the prompt to Fireworks AI. The full list of what the
+plugin runs, writes and sends is in
+[`docs/reference.md`](docs/reference.md#what-it-runs-writes-and-sends).
 
 ## License
 

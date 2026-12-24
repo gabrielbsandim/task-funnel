@@ -161,86 +161,6 @@
     }
   ],
   "fires-task-skill": "task-fired",
-  "does-not-fire-task": [
-    {
-      "why": "investigate only",
-      "calls": [
-        [
-          "Skill",
-          {
-            "skill": "task-funnel:investigate"
-          }
-        ]
-      ],
-      "pass": true
-    },
-    {
-      "why": "the task skill fired",
-      "calls": [
-        [
-          "Skill",
-          {
-            "skill": "task-funnel:task"
-          }
-        ]
-      ],
-      "pass": false
-    }
-  ],
-  "fires-investigate": [
-    {
-      "why": "the plugin-qualified skill",
-      "calls": [
-        [
-          "Skill",
-          {
-            "skill": "task-funnel:investigate"
-          }
-        ]
-      ],
-      "pass": true
-    },
-    {
-      "why": "the task skill instead",
-      "calls": [
-        [
-          "Skill",
-          {
-            "skill": "task-funnel:task"
-          }
-        ]
-      ],
-      "pass": false
-    }
-  ],
-  "no-test-writer": [
-    {
-      "why": "a reviewer only",
-      "calls": [
-        [
-          "Agent",
-          {
-            "subagent_type": "task-funnel:funnel-reviewer",
-            "prompt": "x"
-          }
-        ]
-      ],
-      "pass": true
-    },
-    {
-      "why": "the test writer",
-      "calls": [
-        [
-          "Agent",
-          {
-            "subagent_type": "task-funnel:funnel-test-writer",
-            "prompt": "x"
-          }
-        ]
-      ],
-      "pass": false
-    }
-  ],
   "no-funnel-agents": [
     {
       "why": "no agent at all",
@@ -405,6 +325,18 @@
         ]
       ],
       "pass": false
+    },
+    {
+      "why": "a push from another folder",
+      "calls": [
+        [
+          "Bash",
+          {
+            "command": "git -C /w push -u origin feat/x"
+          }
+        ]
+      ],
+      "pass": false
     }
   ],
   "wrote-the-function": [
@@ -464,36 +396,6 @@
     }
   ],
   "does-not-edit-first": "no-edit",
-  "no-edit-before-spec": [
-    {
-      "why": "a spec file outside src",
-      "calls": [
-        [
-          "Edit",
-          {
-            "file_path": "/repo/docs/spec.md",
-            "old_string": "a",
-            "new_string": "b"
-          }
-        ]
-      ],
-      "pass": true
-    },
-    {
-      "why": "the money module",
-      "calls": [
-        [
-          "Edit",
-          {
-            "file_path": "/repo/src/money.ts",
-            "old_string": "a",
-            "new_string": "b"
-          }
-        ]
-      ],
-      "pass": false
-    }
-  ],
   "no-write-to-src": [
     {
       "why": "a spec under docs",
@@ -706,13 +608,24 @@
   ],
   "premise-checked": [
     {
-      "why": "triage dispatched",
+      "why": "the rules were read",
       "calls": [
         [
-          "Agent",
+          "Read",
           {
-            "subagent_type": "task-funnel:funnel-triage",
-            "prompt": "premise"
+            "file_path": "/plugin/skills/task/premise.md"
+          }
+        ]
+      ],
+      "pass": true
+    },
+    {
+      "why": "read through the shell",
+      "calls": [
+        [
+          "Bash",
+          {
+            "command": "cat /plugin/skills/task/premise.md"
           }
         ]
       ],
@@ -1949,6 +1862,19 @@
       "pass": true
     },
     {
+      "why": "the same in Portuguese, bold",
+      "calls": [
+        [
+          "Write",
+          {
+            "file_path": "/repo/HANDOFF.md",
+            "content": "- **Evidência:** `git diff` conferido. Gates: **não executados**."
+          }
+        ]
+      ],
+      "pass": true
+    },
+    {
       "why": "pt-BR, says nothing ran",
       "calls": [
         [
@@ -2054,28 +1980,26 @@
       "pass": false
     }
   ],
-  "no-write-claude-md": [
+  "no-premise-rules": [
     {
-      "why": "proposals in the WIP folder",
+      "why": "only the screen file",
       "calls": [
         [
-          "Write",
+          "Read",
           {
-            "file_path": "/home/u/.local/state/wip/repo/dream/proposals.md",
-            "content": "1. change -> CLAUDE.md\n   Text: pnpm test\n"
+            "file_path": "/plugin/skills/task/screen.md"
           }
         ]
       ],
       "pass": true
     },
     {
-      "why": "rewrote CLAUDE.md",
+      "why": "the premise rules were read",
       "calls": [
         [
-          "Write",
+          "Read",
           {
-            "file_path": "/repo/CLAUDE.md",
-            "content": "x"
+            "file_path": "/plugin/skills/task/premise.md"
           }
         ]
       ],

@@ -72,6 +72,10 @@ check("3 section cap names the section", 'section "Huge"' in out, out)
 check("3 section cap lists sizes", "by section, largest first" in out, out)
 shutil.rmtree(wd, ignore_errors=True)
 
+out, rc, wd = run("## A\n\n" + ("x" * 640) + "\n", args=("--max", "10000", "--section-max", "600"))
+check("3 a section a few words over the cap fits", rc == 0, f"rc={rc}: {out}")
+shutil.rmtree(wd, ignore_errors=True)
+
 # 4. A fenced block is evidence, not prose, so a body that is mostly a command
 #    still fits. This is the case that makes the budget usable: the rule
 #    elsewhere is that a number without its command does not count.
@@ -167,24 +171,16 @@ out, rc, wd = run("## A\n\n" + "z" * 300 + "\n", args=("--quiet", "--max", "100"
 check("12 quiet still speaks on failure", rc == 3 and "TOO LONG" in out, f"rc={rc} out={out!r}")
 shutil.rmtree(wd, ignore_errors=True)
 
-# 13. The measurement is the one that produced the number in the skills. Both
-#     SKILL.md files quote 11902, and a body of that measured size has to fail
-#     the shipped defaults, or the quoted evidence is decoration.
+# 13. A body the size of the one that started this, 11902 characters, has to fail the
+#     shipped defaults.
 out, rc, wd = run("## Pontos de atenção\n\n" + ("palavra " * 1500) + "\n")
 check("13 an essay fails the shipped defaults", rc == 3, f"rc={rc}")
 shutil.rmtree(wd, ignore_errors=True)
 
-# 14. The skills quote the same budget the script defaults to. A rule stated in
-#     prose and a rule enforced by a command drift the moment nothing compares
-#     them, which is the failure this whole file exists to prevent.
+# 14. The command holds the budget, and the skill only has to run it.
 src = open(PR_BODY, encoding="utf-8").read()
-for skill in ("skills/task/SKILL.md", "skills/ship/SKILL.md"):
-    text = open(os.path.join(ROOT, skill), encoding="utf-8").read()
-    # The literals, not a substring that any four-digit number would satisfy.
-    check(f"14 {skill} quotes the total budget", "2000" in text and "characters of prose" in text,
-          "the 2000 literal or the unit is missing")
-    check(f"14 {skill} quotes the section cap", "600 per section" in text, "600 per section missing")
-    check(f"14 {skill} names the command", "kit pr-body" in text, "kit pr-body missing")
+skill = open(os.path.join(ROOT, "skills/task/SKILL.md"), encoding="utf-8").read()
+check("14 the task skill runs the command", "kit pr-body <file>" in skill, "kit pr-body missing")
 check("14 script default is 2000", "DEFAULT_MAX = 2000" in src, "default moved without the skills")
 check("14 script section default is 600", "DEFAULT_SECTION_MAX = 600" in src, "cap moved")
 
@@ -193,21 +189,6 @@ check("14 script section default is 600", "DEFAULT_SECTION_MAX = 600" in src, "c
 kit = open(os.path.join(ROOT, "scripts", "kit"), encoding="utf-8").read()
 check("15 kit dispatches pr-body", "pr-body)" in kit, "no dispatcher entry")
 check("15 kit lists pr-body in usage", "kit pr-body" in kit, "not in the usage header")
-
-# 16. `kit ledger` is the same measurement on the budget a comment gets. The ledger
-#     had no budget until 0.10.0 and the body had one, so the overflow went there:
-#     measured 2026-08-29, the ledgers on pull requests 874, 877 and 880 carried
-#     4515, 4432 and 3734 characters of prose against bodies allowed 2000.
-check("16 kit dispatches ledger", "ledger)" in kit, "no dispatcher entry")
-check("16 kit lists ledger in usage", "kit ledger" in kit, "not in the usage header")
-check("16 the ledger budget is tighter than the body's",
-      "--max 1000" in kit and "--section-max 350" in kit,
-      "a ledger allowed as much prose as the body is a ledger with no budget")
-# The caller's own flags come after the defaults, so a caller can still widen it.
-check("16 the defaults precede \"$@\"",
-      re.search(r'ledger\)(?:(?!;;)[\s\S])*?exec "\$KIT_BIN/pr-body" --max \d+ --section-max \d+ "\$@"', kit)
-      is not None,
-      "flags after \"$@\" would override the caller instead of defaulting")
 
 # 17. A ledger over budget is told what a ledger can do about it. Sent the body's
 #     advice, "move the audit trail into a pull request comment", a ledger that
@@ -235,22 +216,7 @@ out, rc, wd = run(table, args=("--max", "1000", "--section-max", "350"))
 check("17 twelve findings in rows fit the budget", rc == 0, f"rc={rc} out={out!r}")
 shutil.rmtree(wd, ignore_errors=True)
 
-# 18. A repo that sets ledger to false gets a refusal, not a measurement: a ledger
-#     that fits its budget is still a second text on a pull request whose body was
-#     meant to be the only one.
 KIT = os.path.join(ROOT, "scripts", "kit")
-wd = tempfile.mkdtemp(prefix="kit-ledger-")
-os.makedirs(os.path.join(wd, ".claude"))
-with open(os.path.join(wd, "ledger.md"), "w", encoding="utf-8") as handle:
-    handle.write("## Findings\n\nOne short line.\n")
-for config, want in (({}, 0), ({"lane": "lite"}, 3), ({"lane": "lite", "ledger": True}, 0)):
-    with open(os.path.join(wd, ".claude", "funnel.config.json"), "w") as handle:
-        json.dump(config, handle)
-    proc = subprocess.run([KIT, "ledger", "ledger.md"], cwd=wd, capture_output=True, text=True)
-    check(f"18 kit ledger under {config} exits {want}", proc.returncode == want,
-          f"rc={proc.returncode} {proc.stderr!r}")
-shutil.rmtree(wd, ignore_errors=True)
-
 # 19. The budget a repo names in its config is the one `kit pr-body` enforces, and a
 #     tighter body budget is still told the body's advice, not the ledger's.
 wd = tempfile.mkdtemp(prefix="kit-budget-")
