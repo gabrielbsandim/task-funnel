@@ -362,11 +362,11 @@ case "$cmd" in
         [ -z "$pair" ] && continue
         key="${pair%%=*}"; val="${pair#*=}"
         case "$val" in
-          ""|*[!A-Za-z0-9_]*)
+          *[!A-Za-z0-9_]*)
             printf 'browser  auth.%s must be the NAME of an environment variable, never a value: got "%s"\n' "$key" "$val" >&2
             status=1 ;;
         esac
-      done < <(merged | jq -r '(.browser.auth // {}) | to_entries[] | select(.key | endswith("Env")) | "\(.key)=\(.value)"')
+      done < <(merged | jq -r '(.browser.auth // {}) | to_entries[] | select((.key | endswith("Env")) and .value != "") | "\(.key)=\(.value)"')
       routes_ok=1
       while IFS= read -r r; do
         [ -z "$r" ] && continue

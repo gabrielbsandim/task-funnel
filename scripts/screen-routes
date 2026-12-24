@@ -33,9 +33,10 @@ from urllib.parse import urlparse
 
 KIT_BIN = os.path.dirname(os.path.abspath(__file__))
 EXTENSIONS = (".tsx", ".ts", ".jsx", ".js", ".mts", ".mjs")
+STYLES = (".css", ".scss")
 INDEX_NAMES = tuple("index" + e for e in EXTENSIONS)
 IMPORT_RE = re.compile(
-    r"""(?:from\s*|import\s*\(\s*|require\s*\(\s*)['"]([^'"]+)['"]""")
+    r"""(?:from\s*|^\s*import\s*|import\s*\(\s*|require\s*\(\s*)['"]([^'"]+)['"]""", re.M)
 # A dynamic segment is [id], a catch-all is [...slug], and an optional catch-all
 # is [[...slug]]. All three carry the parameter name in the same place.
 DYNAMIC_RE = re.compile(r"^\[{1,2}(?:\.\.\.)?([^\]]+)\]{1,2}$")
@@ -444,7 +445,7 @@ def main():
     screens = [
         f
         for f in changed
-        if matches(f, globs) and not matches(f, excludes) and f.endswith(EXTENSIONS)
+        if matches(f, globs) and not matches(f, excludes) and f.endswith(EXTENSIONS + STYLES)
     ]
 
     results = []

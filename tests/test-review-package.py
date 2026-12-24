@@ -89,7 +89,7 @@ try:
 
     # 2. One dispatch, whose diff holds the change and none of the noise.
     first = commit(root, "change", files={
-        "src/a.ts": "export const a = 2\n", "src/block.json": "{\"kept\": 1}\n", "yarn.lock": "noise\n",
+        "src/a.ts": "export const a = 2 // longer than the base\n", "src/block.json": "{\"kept\": 1}\n", "yarn.lock": "noise\n",
         "vendor/x.ts": "export const vendored = 1\n", "vendor/y.ts": "export const vendored2 = 1\n",
         "pnpm-lock.yaml": "noise\n", "go.sum": "noise\n",
         ".gitattributes": "vendor/x.ts linguist-generated\nvendor/y.ts linguist-generated=true\n"})
