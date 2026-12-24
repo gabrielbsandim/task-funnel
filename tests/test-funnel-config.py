@@ -78,6 +78,7 @@ VERDICTS = [
     ("a browser with no url", {"browser": {**BROWSER, "baseUrl": ""}}, 1, "names no url"),
     ("an app folder that is missing", {"browser": {**BROWSER, "appDir": "nowhere"}}, 1, "does not exist, so no route"),
     ("a viewport with no height", {"browser": {**BROWSER, "viewports": [{"name": "m", "width": 1}]}}, 1, 'viewport "m"'),
+    ("a browser with no login", {"browser": {**BROWSER, "auth": {"loginPath": "/login", "userEnv": "", "passEnv": ""}}}, 0, "browser  enabled"),
     ("a password in the config", {"browser": {**BROWSER, "auth": {"passEnv": "hunter-2!"}}}, 1, "must be the NAME"),
     ("a route that is not a path", {"browser": {**BROWSER, "routes": {"a": "home"}}}, 1, "not a path starting with /"),
 ]

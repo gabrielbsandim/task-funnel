@@ -64,7 +64,9 @@ def build_repo(root, browser):
     write(root, "src/app/api/things/route.ts", "export const GET = () => null")
     # Components, one of them two hops from its entry point.
     write(root, "src/features/procurement/Screen.tsx",
-          "import { Table } from '@/components/Table'\nexport const Screen = () => Table")
+          "import './Screen.css'\nimport { Table } from '@/components/Table'\nexport const Screen = () => Table")
+    write(root, "src/features/procurement/Screen.css", ".a {}")
+    write(root, "src/features/orphan/linked.css", ".a {}")
     write(root, "src/components/Table.tsx", "export const Table = null")
     write(root, "src/features/suppliers/Detail.tsx", "export const Detail = null")
     write(root, "src/features/docs/Docs.tsx", "export const Docs = null")
@@ -106,6 +108,13 @@ def main():
     root = tempfile.mkdtemp(prefix="kit-screens-")
     try:
         build_repo(root, base_browser)
+
+        r = touch_and_run(root, ["src/features/procurement/Screen.css"])
+        check("a stylesheet opens the screen that imports it",
+              [v["route"] for v in r["visit"]], ["/procurement"])
+        r = touch_and_run(root, ["src/features/orphan/linked.css"])
+        check("a stylesheet no module imports is reported, not dropped",
+              [b["file"] for b in r["blocked"]], ["src/features/orphan/linked.css"])
 
         # A component two hops below its page still resolves, and the route group
         # is not part of the URL.
