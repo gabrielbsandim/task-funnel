@@ -127,6 +127,19 @@ A fourth task, on an earlier build, stopped after 1 of 6 steps to ask a question
 One run per cell, so a difference of one step or one defect proves nothing. What is large is the cost.
 The two-agent runs came just before the last edits to the examples in `premise.md` and to the probe.
 
+## An interrupted task
+
+Measured on 2026-12-25. The session was killed right after the push or right after the pull request
+opened, on the trivial and the direct lane, and a new session took over, five times each. 20 of 20 ended
+with exactly one draft pull request from the same branch, nothing uncommitted and the base untouched,
+for US$ 3.35. Half of them were told the earlier session had died, half got the first request again. The
+repository was a small fixture and GitHub was simulated.
+
+The setup runs showed a pull request describing a fix that was still uncommitted: `kit gate
+implement_fix_round` failed because the config did not name that stage, the commit chained after it
+never ran, and `kit gate ship` passed on the files on disk. `ship` now refuses tracked changes that are
+in no commit, and a missing fix stage runs the first pass (`tests/test-gate-ship.py`).
+
 ## The premise check, on the risk lane
 
 82 runs of a separate agent in two weeks cost US$ 169. In 30 of them the request or the draft was
