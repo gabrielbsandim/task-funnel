@@ -121,6 +121,8 @@ done
 if [ -z "$gates" ]; then
   [ -n "${stage:-}" ] || die "usage: gate <stage> | gate --gates a,b"
   gates="$("$CFG" gates "$stage")"
+  # A config written without the fix stage would skip the commit chained after its gate.
+  [ -n "$gates" ] || [ "$stage" != implement_fix_round ] || gates="$("$CFG" gates implement_first_pass)"
   [ -n "$gates" ] || die "stage \"$stage\" lists no gates; funnel-config get .stages shows the stages"
 fi
 
@@ -135,6 +137,28 @@ done
 mkdir -p "$RECEIPTS"
 tree="$(work_tree_sha)"
 failed=0 ran=0 skipped=0
+
+# The push sends commits, so a green gate over uncommitted work proves code nobody receives.
+uncommitted() { git -C "$REPO_ROOT" status --porcelain --untracked-files=no; }
+
+# Only a warning: scratch output is common, and a sandbox leaves empty placeholders.
+warn_untracked() {
+  local f n=0
+  while IFS= read -r -d '' f; do
+    if [ ! -f "$REPO_ROOT/$f" ] || [ ! -s "$REPO_ROOT/$f" ]; then continue; fi
+    n=$((n + 1))
+    if [ "$n" -gt 10 ]; then printf 'untracked      and more; git status lists them\n' >&2; break; fi
+    printf 'untracked      %s is in no commit\n' "$f" >&2
+  done < <(git -C "$REPO_ROOT" ls-files -z --others --exclude-standard)
+}
+
+if [ "${stage:-}" = ship ] && [ $verify -eq 0 ]; then
+  pending="$(uncommitted)"
+  [ -z "$pending" ] || die "ship gates the commits being pushed, and these changes are in none:
+$pending
+Commit them, or put them away, then run it again."
+  warn_untracked
+fi
 
 # A gate that runs a superset of another, coverage over the plain suite, proves that
 # one too, so its pass leaves their receipts and nothing runs the suite twice.
@@ -277,6 +301,13 @@ if [ $verify -eq 1 ]; then
   [ $failed -eq 0 ] && printf 'all receipts present for tree %s\n' "$tree"
   [ $failed -eq 0 ] || exit 1
   exit 0
+fi
+
+if [ "${stage:-}" = ship ] && [ $failed -eq 0 ]; then
+  pending="$(uncommitted)"
+  [ -z "$pending" ] || die "a ship gate rewrote these files, and the push would send the old ones:
+$pending
+Commit them, then run it again."
 fi
 
 printf '\n%s ran, %s skipped by receipt, %s failed (tree %s)\n' "$ran" "$skipped" "$failed" "${tree:0:8}"
