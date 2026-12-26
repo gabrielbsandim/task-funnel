@@ -125,4 +125,177 @@ with tempfile.TemporaryDirectory() as root:
         good = len(warned) == 1 and said in warned[0] if said else not warned
         check("%s %s" % (name, "is named, and ships" if said else "is not"), code == 0 and good, (code, out))
 
+# What a push publishes is the commits, so a secret in one of them stops the ship gate even
+# when a later commit took it out.
+FAKE_GITLEAKS = """#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as fh:
+    fh.write(" ".join(args) + "\\n")
+mode = os.environ.get("FAKE_LEAKS", "none")
+if mode == "broken":
+    sys.exit("unknown flag")
+found = [] if mode == "none" else [{"RuleID": mode, "File": "src/pay.ts", "StartLine": 7,
+                                    "Commit": "abcdef1234567890", "Match": "sk_live_PLAINTEXT"}]
+with open(args[args.index("--report-path") + 1], "w") as fh:
+    json.dump(found, fh)
+sys.exit(int(args[args.index("--exit-code") + 1]) if found else 0)
+"""
+
+# Answers `images`, `run`, `exec` and `rm`, and applies migrations by looking for a marker.
+FAKE_DOCKER = """#!/usr/bin/env python3
+import io, os, re, sys, tarfile
+args = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as fh:
+    fh.write("docker " + " ".join(args)[:200] + "\\n")
+if args[0] == "images":
+    print(os.environ.get("FAKE_IMAGES", "postgres:9.6\\npostgres:16-alpine\\npostgres:<none>"))
+elif args[0] == "run" and os.environ.get("FAKE_RUN") == "down":
+    sys.exit("Cannot connect to the Docker daemon")
+elif args[0] == "exec" and "-i" in args:
+    with tarfile.open(fileobj=io.BytesIO(sys.stdin.buffer.read())) as tar:
+        for name in sorted(tar.getnames()):
+            broken = re.search(r"BREAKS (.*)", tar.extractfile(name).read().decode())
+            if broken:
+                print("FAILED " + name)
+                sys.exit("ERROR:  " + broken.group(1))
+"""
+
+
+def tool(folder, name, body):
+    path = os.path.join(folder, name)
+    with open(path, "w") as fh:
+        fh.write(body)
+    os.chmod(path, 0o755)
+
+
+def ship(root, bins, **env):
+    log = os.path.join(bins, "log")
+    open(log, "w").close()
+    done = subprocess.run(["bash", GATE, "ship"], cwd=root, capture_output=True, text=True,
+                          env=dict(os.environ, PATH=bins + os.pathsep + os.environ["PATH"], FAKE_LOG=log, **env))
+    with open(log) as fh:
+        return done.returncode, done.stdout + done.stderr, fh.read()
+
+
+def repo(root):
+    git(root, "init", "-q", "-b", "main")
+    os.makedirs(os.path.join(root, ".claude"))
+    write(root, ".claude/funnel.config.json", json.dumps({
+        "base": "main", "gates": {"test": {"cmd": "true"}}, "stages": {"ship": ["test"]}}))
+
+
+def migration(root, name, sql):
+    folder = os.path.join(root, "db", "migrations", name)
+    os.makedirs(folder, exist_ok=True)
+    write(folder, "migration.sql", sql)
+
+
+with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as bins:
+    repo(root)
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "base")
+    git(root, "checkout", "-q", "-b", "feat/x")
+    write(root, "a.ts", "1\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "one")
+    tool(bins, "gitleaks", FAKE_GITLEAKS)
+    tool(bins, "docker", FAKE_DOCKER)
+
+    code, out, log = ship(root, bins)
+    fork = subprocess.run(["git", "-C", root, "rev-parse", "main"], capture_output=True, text=True).stdout.strip()
+    check("a clean branch ships", code == 0 and "secret" not in out, (code, out))
+    check("the scan reads the branch's own commits, redacted", fork + "..HEAD" in log and "--redact" in log, log)
+    check("a branch with no migration starts no database", "docker" not in log, log)
+    code, out, log = ship(root, bins, FAKE_LEAKS="stripe-access-token")
+    check("a provider's key stops the ship gate", code == 1 and "stripe-access-token in src/pay.ts:7" in out
+          and "abcdef12" in out, (code, out))
+    check("and the value is never printed", "PLAINTEXT" not in out, out)
+    code, out, log = ship(root, bins, FAKE_LEAKS="generic-api-key")
+    check("a word that only looks like a key is named, and ships",
+          code == 0 and "generic-api-key in src/pay.ts:7" in out and "PLAINTEXT" not in out, (code, out))
+    code, out, log = ship(root, bins, FAKE_LEAKS="broken")
+    check("a scan that did not run says so, and ships", code == 0 and "secret scan" in out and "did not run" in out,
+          (code, out))
+    os.remove(os.path.join(bins, "gitleaks"))
+    bare = os.pathsep.join(d for d in os.environ["PATH"].split(os.pathsep) if not os.path.exists(os.path.join(d, "gitleaks")))
+    done = subprocess.run(["bash", GATE, "ship"], cwd=root, capture_output=True, text=True, env=dict(os.environ, PATH=bare))
+    check("a machine without the scanner is told, and ships",
+          done.returncode == 0 and "gitleaks is not installed" in done.stdout + done.stderr, done.stderr)
+
+with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as bins:
+    repo(root)
+    os.makedirs(os.path.join(root, "db", "migrations"))
+    write(root, "db/migrations/migration_lock.toml", 'provider = "postgresql"\n')
+    migration(root, "001_init", "CREATE TABLE a (id int);\n")
+    migration(root, "002_old", "SELECT 1;\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "base")
+    tool(bins, "gitleaks", FAKE_GITLEAKS)
+    tool(bins, "docker", FAKE_DOCKER)
+
+    def branch(name):
+        git(root, "checkout", "-q", "main")
+        git(root, "checkout", "-q", "-b", name)
+
+    def commit():
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "change")
+
+    branch("good")
+    migration(root, "003_new", "ALTER TABLE a ADD b int;\n")
+    commit()
+    code, out, log = ship(root, bins)
+    check("a migration that applies ships", code == 0 and "3 applied to an empty postgres:16-alpine" in out, (code, out))
+    check("on a database with no network, removed after", "--network none" in log and "docker rm -f" in log, log)
+    code, out, log = ship(root, bins, FAKE_IMAGES="postgres:17\npgvector/pgvector:pg16")
+    check("the image that carries more extensions is preferred", "pgvector/pgvector:pg16" in out, out)
+    code, out, log = ship(root, bins, FAKE_IMAGES="redis:7")
+    check("no database image is said, and ships", code == 0 and "not applied anywhere" in out, (code, out))
+    code, out, log = ship(root, bins, FAKE_RUN="down")
+    check("a database that does not start is said, and ships", code == 0 and "not applied anywhere" in out, (code, out))
+
+    branch("bad")
+    migration(root, "003_new", "-- BREAKS syntax error at or near \"Loaded\"\n")
+    commit()
+    code, out, log = ship(root, bins)
+    check("a migration that breaks stops the ship gate",
+          code == 1 and "003_new" in out and 'syntax error at or near "Loaded"' in out, (code, out))
+
+    branch("setup")
+    migration(root, "003_new", "-- BREAKS extension \"postgis\" is not available\n")
+    commit()
+    code, out, log = ship(root, bins)
+    check("an extension the image lacks is not the migration's fault", code == 0 and "postgis" in out, (code, out))
+
+    branch("edited")
+    migration(root, "002_old", "SELECT 2;\n")
+    commit()
+    code, out, log = ship(root, bins)
+    check("an edited migration is named, and ships", code == 0 and "002_old was already on main" in out, (code, out))
+
+    branch("deleted")
+    os.remove(os.path.join(root, "db/migrations/002_old/migration.sql"))
+    commit()
+    code, out, log = ship(root, bins)
+    check("so is a deleted one", code == 0 and "002_old was already on main" in out, (code, out))
+
+    git(root, "checkout", "-q", "main")
+    migration(root, "002_old", "-- BREAKS old\n")
+    commit()
+    branch("inherited")
+    migration(root, "003_new", "SELECT 3;\n")
+    commit()
+    code, out, log = ship(root, bins)
+    check("a break the branch inherited is named, and ships", code == 0 and "002_old" in out and "not in this branch" in out,
+          (code, out))
+
+    branch("mysql")
+    write(root, "db/migrations/migration_lock.toml", 'provider = "mysql"\n')
+    migration(root, "003_new", "SELECT 3;\n")
+    commit()
+    code, out, log = ship(root, bins)
+    check("another database is not tried on Postgres", code == 0 and "docker run" not in log, (code, out, log))
+
+
 sys.exit(failures > 0)

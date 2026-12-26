@@ -123,6 +123,18 @@ try:
     out3, _ = run(cfg, "--session", "price", "--json")
     check("3 json carries the same price", json.loads(out3)["one_rewrite_now"] == 1.25, out3)
 
+    # 3b. The figure is the session's own model and cache, not one Opus rate for all.
+    hour = dict(usage(read=100_000, write=100_000),
+                cache_creation={"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 100_000})
+    path = transcript(cfg, "-p", "hour", [hour])
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read().replace("claude-opus-5", "claude-opus-5-6")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    out4, _ = run(cfg, "--session", "hour", "--json")
+    check("3b a rewrite is priced at this model and this cache", json.loads(out4)["one_rewrite_now"] == 1.6, out4)
+    check("3b and so is the payback", json.loads(out4)["payback_turns"] == 12.0, out4)
+
     # 4. Rewrites already paid for are counted and priced. Two of them here, one
     #    normal request, so the share is most of the spend.
     transcript(cfg, "-p", "hist", [
