@@ -1,0 +1,1053 @@
+#!/usr/bin/env python3
+"""Undoes the branch one piece at a time and names the pieces no test notices.
+
+    unnoticed [<commit>] [--test "<command>"] [--minutes 10] [--pieces 40] [--json <file>]
+    unnoticed --here [<commit>]    the form `/task-funnel:review` runs without asking, so it takes no
+                                   command to run and no file to write
+
+It starts where the branch left its base, or at the commit named, uncommitted work included.
+Everything runs in a throwaway copy: no file of the repository is written. A piece is a block of
+changed lines, and inside new code an `if` without `else` or a call on its own line. The tests near a
+piece run first. What survives them is undone together and has to survive the whole suite.
+
+A piece listed here is a question, not a bug: is a test missing, or is this code not needed?
+On 48 changes of four repositories 39 of the 82 pieces nobody noticed were types, imports and texts,
+so those never reach the list. Exits 3 when it cannot judge, with the reason.
+"""
+import argparse
+import ast
+import functools
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ElementTree
+from collections import namedtuple
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PREFIX = "unnoticed-"
+JS = re.compile(r"\.[cm]?[jt]sx?$")
+CODE = re.compile(r"\.(?:[cm]?[jt]sx?|py|go|rb|rs|java|kt|php|swift|cs|vue|svelte|ex)$")
+TEST = re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$|_test\.(?:py|go)$|(?:^|/)test_[^/]+\.py$")
+ASIDE = re.compile(
+    r"(?:^|/)(?:tests?|testing|__tests__|spec|e2e|fixtures|__fixtures__|__mocks__|mocks|fakes|generated|__generated__"
+    r"|migrations|messages|locales|translations|node_modules)/|(?:^|/)conftest\.py$|\.d\.[cm]?ts$|\.stories\."
+    r"|\.test-helpers?\.|(?:^|/)[^/]*\.config\.[cm]?[jt]s$|(?:^|/)\.[^/]+rc\.[cm]?js$"
+    r"|^(?:docs?|examples?|benchmarks?)/|(?:^|/)(?:setup|noxfile)\.py$")
+SLOW = re.compile(r"e2e|integration|playwright|cypress")
+BUILT = {"dist", "build", "lib", "out", "generated", "__generated__", "vendor"}
+LINKED = {".bin", ".pnpm", ".bun", ".store", ".deno"}
+LEFT_OUT = {".cache", ".vite", ".vite-temp"}
+ENTRY = re.compile(r"[\"']\.?/?(?:dist|build|lib|out)/")
+WORDS = re.compile(r"[^\W\d_]{2,}[^\w\s]*\s+[^\w\s]*[^\W\d_]{2,}")
+QUERY = re.compile(r"\\|\b(?:select\b.*\bfrom|insert\s+into|update\b.*\bset|delete\s+from|where|(?:order|group)\s+by"
+                   r"|(?:create|alter|drop|truncate)\s+(?:\w+\s+)?(?:table|index|view|type|schema|database))\b", re.I | re.DOTALL)
+READ_BY_CODE = {"compile", "match", "fullmatch", "search", "sub", "split", "findall", "strftime", "strptime", "execute",
+                "system", "run", "call", "check_call", "check_output", "Popen"}
+TYPING = {"TypeVar", "ParamSpec", "TypeVarTuple", "NewType"}
+LOG = {"log", "logger", "logging", "print"}
+LEVELS = {"debug", "info", "warn", "warning", "error", "exception", "critical", "fatal", "log", "trace"}
+NEAR = 12
+UNDONE = {"change": "put back as it was", "gone": "put back", "if": "with the whole if removed", "call": "with the call removed"}
+
+Runner = namedtuple("Runner", "kind folder command")
+Result = namedtuple("Result", "passed failed files code", defaults=(0,))
+Split = namedtuple("Split", "found whole inner noise now removed broken bare")
+
+
+class Refusal(Exception):
+    pass
+
+
+class Piece:
+    """Lines of one file, as (first line now, how many now, the lines that were there before)."""
+
+    def __init__(self, path, edits, kind="change"):
+        self.path, self.edits, self.typed = path, edits, False
+        self.kind = "gone" if kind == "change" and all(count == 0 for _, count, _ in edits) else kind
+
+    @property
+    def first(self):
+        return self.edits[0][0]
+
+    @property
+    def last(self):
+        start, count, _ = self.edits[-1]
+        return max(start, start + count - 1)
+
+    def inside(self, other):
+        return self.path == other.path and other.first <= self.first and self.last <= other.last
+
+
+def git(root, *args):
+    out = subprocess.run(["git", "-c", "core.quotePath=false", "-C", root, *args], capture_output=True)
+    return out.stdout.decode("utf-8", "surrogateescape") if out.returncode == 0 else None
+
+
+def names(root, *args):
+    return [name for name in (git(root, *args) or "").split("\0") if name]
+
+
+def read(path):
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
+        return fh.read()
+
+
+def is_plain_file(path):
+    return os.path.isfile(path) and not os.path.islink(path)
+
+
+def lines_of(text):
+    """Split where git splits, which `splitlines` does not: it also breaks at a form feed."""
+    return re.findall(r"[^\n]*\n|[^\n]+", text)
+
+
+def config(root, key):
+    out = subprocess.run([os.path.join(HERE, "funnel-config"), "get", key], cwd=root, capture_output=True, text=True)
+    return out.stdout.strip()
+
+
+def where_it_starts(root, named):
+    if named:
+        commit = git(root, "rev-parse", "--verify", "--quiet", f"{named}^{{commit}}")
+        fork = commit and git(root, "merge-base", commit.strip(), "HEAD")
+        if not fork:
+            raise Refusal(f"{named} is not a commit this branch shares")
+        return fork.strip()
+    base = config(root, ".base")
+    for ref in (f"refs/remotes/origin/{base}", f"refs/heads/{base}"):
+        fork = git(root, "merge-base", ref, "HEAD")
+        if fork:
+            return fork.strip()
+    raise Refusal("no base branch was found here, so name the commit to start from, HEAD~1 for example")
+
+
+# The change, in pieces
+
+def blocks(root, start, path):
+    """The changed blocks of one file. Two blocks one unchanged line apart are one."""
+    old = lines_of(git(root, "show", f"{start}:{path}") or "")
+    found = []
+    for line in (git(root, "diff", "-U0", "--no-ext-diff", "--no-textconv", "--no-color", start, "--", path) or "").splitlines():
+        head = re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line)
+        if not head:
+            continue
+        was, gone, first, count = (int(v) if v else 1 for v in head.groups())
+        was, first = (was if gone else was + 1), (first if count else first + 1)
+        found.append([was, was + gone, first, first + count])
+    merged = []
+    for block in found:
+        if merged and block[2] - merged[-1][3] <= 1:
+            merged[-1][1], merged[-1][3] = block[1], block[3]
+            continue
+        merged.append(block)
+    return [Piece(path, [(c, d - c, old[a - 1:b - 1])]) for a, b, c, d in merged]
+
+
+def undone(source, pieces):
+    lines = lines_of(source)
+    edits = sorted((edit for piece in pieces for edit in piece.edits), key=lambda e: e[0], reverse=True)
+    for first, count, before in edits:
+        lines[first - 1:first - 1 + count] = before
+    return "".join(lines)
+
+
+def last_name(node):
+    node = node.value if isinstance(node, ast.Subscript) else node
+    return getattr(node, "attr", None) or getattr(node, "id", None)
+
+
+def is_log(call):
+    names, node = [], call.func
+    while isinstance(node, (ast.Attribute, ast.Call)):
+        names += [node.attr] if isinstance(node, ast.Attribute) else []
+        node = node.value if isinstance(node, ast.Attribute) else node.func
+    names += [node.id] if isinstance(node, ast.Name) else []
+    return bool(LOG & set(names)) and (len(names) == 1 or names[0] in LEVELS)
+
+
+class Quiet(ast.NodeTransformer):
+    """Python without what no unit test is expected to notice."""
+
+    def visit_Constant(self, node):
+        text = isinstance(node.value, str) and WORDS.search(node.value) and not QUERY.search(node.value)
+        return ast.Constant("") if text and not hasattr(node, "read") else node
+
+    def visit_Call(self, node):
+        for inner in ast.walk(node) if last_name(node.func) in READ_BY_CODE else []:
+            inner.read = True
+        self.generic_visit(node)
+        return node
+
+    def visit_JoinedStr(self, node):
+        self.generic_visit(node)
+        return node
+
+    def visit_Import(self, node):
+        return ast.Pass()
+
+    visit_ImportFrom = visit_Import
+
+    def visit_If(self, node):
+        self.generic_visit(node)
+        if last_name(node.test) != "TYPE_CHECKING":
+            return node
+        return node.orelse or ast.Pass()
+
+    def visit_ClassDef(self, node):
+        """A field of a data class or of a model is behaviour, and only a model reads its type."""
+        bases = {last_name(base) for base in node.bases}
+        if "TypedDict" in bases:
+            return ast.Pass()
+        for item in node.body if (bases or node.decorator_list) and "Protocol" not in bases else []:
+            item.field = "typed" if bases else "named"
+        self.generic_visit(node)
+        return node
+
+    def visit_Assign(self, node):
+        self.generic_visit(node)
+        return ast.Pass() if isinstance(node.value, ast.Call) and last_name(node.value.func) in TYPING else node
+
+    def visit_AnnAssign(self, node):
+        self.generic_visit(node)
+        field = getattr(node, "field", None)
+        if field == "typed":
+            return node
+        if field == "named":
+            node.annotation = ast.Constant(None)
+            return node
+        return ast.Assign([node.target], node.value) if node.value else ast.Pass()
+
+    def visit_arg(self, node):
+        runs = node.annotation and any(isinstance(inner, ast.Call) for inner in ast.walk(node.annotation))
+        node.annotation = node.annotation if runs else None
+        return node
+
+    def visit_FunctionDef(self, node):
+        node.returns = None
+        self.generic_visit(node)
+        return node
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Expr(self, node):
+        value = node.value
+        if isinstance(value, ast.Constant):
+            return ast.Pass()
+        if isinstance(value, ast.Call) and is_log(value):
+            return ast.Pass()
+        self.generic_visit(node)
+        return node
+
+
+def python_facts(source, statements):
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return {"parses": False, "print": "", "statements": [], "defines": False}
+    defined = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    defines = all(isinstance(node, defined) and not node.decorator_list for node in tree.body)
+    found = []
+    for node in ast.walk(tree) if statements else []:
+        for block in (getattr(node, name, None) for name in ("body", "orelse", "finalbody")):
+            if not isinstance(block, list) or len(block) < 2:
+                continue
+            for item in block:
+                if isinstance(item, ast.If) and not item.orelse:
+                    found.append([item.lineno, item.end_lineno, "if"])
+                value = item.value if isinstance(item, ast.Expr) else None
+                value = value.value if isinstance(value, ast.Await) else value
+                if isinstance(value, ast.Call):
+                    found.append([item.lineno, item.end_lineno, "call"])
+    tree = Quiet().visit(tree)
+    for node in ast.walk(tree):
+        for name, block in ast.iter_fields(node):
+            if isinstance(block, list):
+                setattr(node, name, [item for item in block if not isinstance(item, ast.Pass)])
+    return {"parses": True, "print": ast.dump(tree) if tree.body else "", "statements": found, "defines": defines}
+
+
+def crude_facts(path, source):
+    """With no parser at hand: only comment lines, imports and blank lines are noise."""
+    skip = re.compile(r"\s*(?:$|//|/?\*|import\b.*\bfrom\b|import\s*[({\"']|import\s+[\w.*]+;?\s*$|use\s|using\s)" + (r"|\s*#" if path.endswith((".rb", ".ex")) else ""))
+    return {"parses": True, "print": "\n".join(l.rstrip() for l in source.splitlines() if not skip.match(l)), "statements": [], "defines": False}
+
+
+def facts(copy, asks):
+    """What each (path, source, wants statements) looks like once compiled, in order."""
+    out = [None] * len(asks)
+    by_folder = {}
+    for i, (path, source, statements) in enumerate(asks):
+        if path.endswith(".py"):
+            out[i] = python_facts(source, statements)
+        elif JS.search(path):
+            by_folder.setdefault(os.path.dirname(path), []).append(i)
+        else:
+            out[i] = crude_facts(path, source)
+    for folder, wanted in by_folder.items():
+        items = [{"name": os.path.basename(asks[i][0]), "source": asks[i][1], "statements": asks[i][2]} for i in wanted]
+        ask = json.dumps({"from": os.path.join(copy, folder), "items": items})
+        run = subprocess.run(["node", os.path.join(HERE, "unnoticed-js.mjs")], input=ask, capture_output=True, text=True)
+        answers = json.loads(run.stdout) if run.returncode == 0 and run.stdout else None
+        for i, answer in zip(wanted, answers or [None] * len(wanted)):
+            out[i] = answer or crude_facts(asks[i][0], asks[i][1])
+    return out
+
+
+def join_until_it_parses(copy, now, pieces):
+    """An `if` opened in one block and closed in another only means something undone as one."""
+    out, queue = [], list(pieces)
+    while queue:
+        piece = queue.pop(0)
+        same = [p for p in queue[:3] if p.path == piece.path]
+        tries = [Piece(piece.path, [e for p in [piece, *same[:n]] for e in p.edits]) for n in range(len(same) + 1)]
+        states = facts(copy, [(piece.path, undone(now[piece.path], [t]), False) for t in tries])
+        size = next((n for n, state in enumerate(states) if state["parses"]), 0)
+        out.append(tries[size])
+        del queue[:size]
+    return out
+
+
+def unused_again(copy, pieces):
+    """The pieces that only took functions or classes away: nothing calls them once they are back."""
+    gone = [p for p in pieces if p.kind == "gone"]
+    texts = ["".join(line for _, _, before in p.edits for line in before) for p in gone]
+    states = facts(copy, [(p.path, text, False) for p, text in zip(gone, texts)])
+    return [p for p, state in zip(gone, states) if state["parses"] and state["defines"]]
+
+
+def pieces_of(root, copy, start, changed, new):
+    """What to undo, by itself and inside new code, and what is left out, with the reason."""
+    now = {path: read(os.path.join(copy, path)) for path in [*changed, *new]}
+    found = []
+    for path in changed:
+        found += join_until_it_parses(copy, now, blocks(root, start, path))
+    whole = [Piece(path, [(1, len(lines_of(now[path])), [])]) for path in new]
+    heads = dict(zip(now, facts(copy, [(path, text, True) for path, text in now.items()])))
+
+    inner = {}
+    for block in [*found, *whole]:
+        spans = [(first, first + count - 1) for first, count, _ in block.edits if count >= 3]
+        for first, last, kind in sorted(heads[block.path]["statements"]):
+            if any(a <= first and last <= b for a, b in spans) and last - first < 40:
+                inner.setdefault(block, []).append(Piece(block.path, [(first, last - first + 1, [])], kind))
+    every = found + [piece for group in inner.values() for piece in group]
+    after = facts(copy, [(p.path, undone(now[p.path], [p]), False) for p in every])
+    broken = [p for p, state in zip(every, after) if not state["parses"]]
+    differ = {p for p, state in zip(every, after) if state["parses"] and state["print"] != heads[p.path]["print"]}
+    removed = [p for p in unused_again(copy, found) if p in differ]
+    real = differ - set(removed)
+    kept = {block: [p for p in group if p in real] for block, group in inner.items()}
+    bare = [b.path for b in whole if not kept.get(b) and heads[b.path]["print"].strip() not in ("", "export {};")]
+    noise = len(every) - len(real) - len(removed) - len(broken)
+    return Split([p for p in found if p in real], [b for b in whole if kept.get(b)], kept, noise, now, removed, broken, bare)
+
+
+# The throwaway copy
+
+def link_tree(source, target, home, there, real=False):
+    """The installed packages, as hard links, because a symlink would lead Node back to the real folder.
+    A generated client and what is hidden are copied for real: a script that writes them writes in place."""
+    os.mkdir(target)
+    entries = list(os.scandir(source))
+    real = real or any(entry.name == "schema.prisma" for entry in entries)
+    for entry in entries:
+        to = os.path.join(target, entry.name)
+        if entry.name in LEFT_OUT:
+            continue
+        if entry.is_symlink():
+            place_link(entry.path, to, home, there)
+        elif entry.is_dir():
+            link_tree(entry.path, to, home, there, real or (entry.name.startswith(".") and entry.name not in LINKED))
+        elif entry.is_file():
+            shutil.copy2(entry.path, to) if real else link(entry.path, to)
+
+
+def is_inside(path, folder):
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def place_link(source, target, home, there):
+    """A link that leads inside `home` leads inside `there`, and any other one leads where it did."""
+    text = os.readlink(source)
+    goal = os.path.normpath(os.path.join(os.path.dirname(source), text))
+    if not is_inside(goal, home):
+        text = goal
+    elif os.path.isabs(text):
+        text = os.path.join(there, os.path.relpath(goal, home))
+    os.symlink(text, target)
+
+
+def bring_link(source, target, root, copy):
+    """Whether the copy can have this link: one that leaves the repository would let a test write there."""
+    goal = os.path.realpath(source)
+    if is_inside(goal, os.path.realpath(root)):
+        place_link(source, target, root, copy)
+        return True
+    if os.path.basename(source) != "node_modules" or not os.path.isdir(goal):
+        return False
+    link_tree(goal, target, os.path.dirname(goal), os.path.dirname(target))
+    return True
+
+
+def link(source, target):
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copy2(source, target)
+
+
+def place_for_copy(root):
+    """Where a hard link to this repository works: linking the packages took 0.6 s and copying them 24.
+    Claude Code's sandbox refuses links between folders, so the last place is the one `kit review`
+    writes to. Jest ignores every path under .git, so a repository that uses it gets a slower copy."""
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    inside = os.path.join((git(root, "rev-parse", "--absolute-git-dir") or "").strip(), "claude-kit")
+    manifests = [p for p in names(root, "ls-files", "-z") if os.path.basename(p) == "package.json"]
+    jest = any("jest" in dependencies(package(os.path.dirname(os.path.join(root, p)))) for p in manifests)
+    for place in (tempfile.gettempdir(), cache, *([] if jest else [inside])):
+        if can_link(os.path.join(inside, "link-test"), place):
+            return place
+    return tempfile.gettempdir()
+
+
+def can_link(source, place):
+    target = os.path.join(place, f"{PREFIX}link-test.{os.getpid()}")
+    try:
+        os.makedirs(place, exist_ok=True)
+        os.makedirs(os.path.dirname(source), exist_ok=True)
+        open(source, "w").close()
+        os.link(source, target)
+        os.remove(target)
+        return True
+    except OSError:
+        return False
+    finally:
+        if os.path.exists(source):
+            os.remove(source)
+
+
+def clear_leftovers(place):
+    """A copy whose run was killed outright stays behind. Older than a day, nothing is using it."""
+    for name in os.listdir(place):
+        path = os.path.join(place, name)
+        if name.startswith(PREFIX) and os.path.isdir(path) and time.time() - os.stat(path).st_mtime > 86400:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def make_copy(root, copy):
+    """Copies the repository and returns the links it could not bring."""
+    secret = lambda path: any(part.startswith(".env") for part in path.split("/"))
+    outside = []
+    for path in names(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"):
+        source, target = os.path.join(root, path), os.path.join(copy, path)
+        if secret(path) or not os.path.lexists(source):
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        if os.path.islink(source):
+            outside += [] if bring_link(source, target, root, copy) else [path]
+        elif os.path.isfile(source):
+            shutil.copy2(source, target)
+    ignored = names(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+    for path in (p.rstrip("/") for p in ignored):
+        source, target, name = os.path.join(root, path), os.path.join(copy, path), os.path.basename(path)
+        packages = name == "node_modules"
+        if secret(path) or os.path.lexists(target) or not os.path.isdir(source) or not (packages or name in BUILT):
+            continue
+        if os.path.islink(source) and not packages:
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        if os.path.islink(source):
+            bring_link(source, target, root, copy)
+        elif packages:
+            link_tree(source, target, root, copy)
+        else:
+            shutil.copytree(source, target, symlinks=True, ignore=shutil.ignore_patterns(".env*"))
+    subprocess.run(["git", "init", "-q", copy], capture_output=True)
+    return outside
+
+
+# The tests
+
+def package(folder):
+    try:
+        with open(os.path.join(folder, "package.json"), encoding="utf-8") as fh:
+            found = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def dependencies(manifest):
+    return {**(manifest.get("dependencies") or {}), **(manifest.get("devDependencies") or {}), **(manifest.get("peerDependencies") or {})}
+
+
+def upwards(folder):
+    while True:
+        yield folder
+        if not folder:
+            return
+        folder = os.path.dirname(folder)
+
+
+@functools.lru_cache(maxsize=None)
+def js_runner(copy, folder):
+    for up in upwards(folder):
+        here = os.path.join(copy, up)
+        manifest = package(here)
+        for kind in ("vitest", "jest"):
+            named = kind in dependencies(manifest) or kind in manifest
+            if not named and not any(name.startswith(f"{kind}.config.") for name in os.listdir(here)):
+                continue
+            for over in upwards(up):
+                program = os.path.join(copy, over, "node_modules", ".bin", kind)
+                if os.path.exists(program):
+                    return Runner(kind, up, (program,))
+    return None
+
+
+@functools.lru_cache(maxsize=None)
+def python_runner(root, copy):
+    has = lambda name, text: os.path.exists(os.path.join(copy, name)) and text in read(os.path.join(copy, name))
+    tests = has("pytest.ini", "") or has("pyproject.toml", "pytest") or has("setup.cfg", "pytest") or has("tox.ini", "pytest")
+    if not tests and not any(TEST.search(p) and p.endswith(".py") for p in names(root, "ls-files", "-z")):
+        return None
+    for python in (os.path.join(root, ".venv/bin/python"), os.path.join(root, "venv/bin/python"), sys.executable):
+        if os.path.exists(python) and subprocess.run([python, "-c", "import pytest"], capture_output=True).returncode == 0:
+            return Runner("pytest", "", (python, "-m", "pytest"))
+    return None
+
+
+@functools.lru_cache(maxsize=None)
+def editable_folders(root, copy, python):
+    """An editable install points at the user's files, so the tests would never see the copy.
+    The same folders of the copy, to be read first."""
+    probe = ("import json, sys; print(json.dumps([sys.prefix, sys.path, [p for n, m in list(sys.modules.items())"
+             " if n.startswith('__editable__') for p in getattr(m, 'MAPPING', {}).values()]]))")
+    run = subprocess.run([python, "-c", probe], cwd=os.sep, capture_output=True, text=True)
+    if run.returncode:
+        return []
+    prefix, listed, mapped = json.loads(run.stdout.splitlines()[-1])
+    folders = [os.path.realpath(p) for p in [*listed, *map(os.path.dirname, mapped)] if p]
+    mine = [p for p in folders if is_inside(p, os.path.realpath(root)) and not is_inside(p, os.path.realpath(prefix))]
+    return [os.path.join(copy, os.path.relpath(p, os.path.realpath(root))) for p in dict.fromkeys(mine)]
+
+
+@functools.lru_cache(maxsize=None)
+def plain_runner(root, copy):
+    named = config(root, ".gates.test.cmd")
+    if named:
+        return Runner("command", "", named)
+    script = (package(copy).get("scripts") or {}).get("test") or ""
+    if not script or "no test specified" in script:
+        return None
+    return Runner("command", "", "npm test")
+
+
+def below(pid):
+    """Every process this one started, the ones that left its group included."""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout
+    except OSError:
+        return []
+    pairs = [tuple(map(int, line.split())) for line in out.splitlines()]
+    found = [pid]
+    for parent in found:
+        found += [child for child, its in pairs if its == parent and child not in found]
+    return found[1:]
+
+
+class Tests:
+    def __init__(self, root, copy, deadline):
+        self.root, self.copy, self.deadline = root, copy, deadline
+        self.runs, self.slowest, self.known, self.child = 0, {}, {}, None
+        half = str(max(1, (os.cpu_count() or 2) // 2))
+        kept = {name: value for name, value in os.environ.items() if name not in ("OLDPWD", "INIT_CWD")}
+        self.env = {**kept, "CI": "1", "NO_COLOR": "1", "VITEST_MIN_FORKS": "1", "VITEST_MIN_THREADS": "1",
+                    "VITEST_MAX_FORKS": half, "VITEST_MAX_THREADS": half, "VITEST_MAX_WORKERS": half,
+                    "PYTHONDONTWRITEBYTECODE": "1"}
+        self.half = half
+
+    def left(self):
+        return self.deadline - time.time()
+
+    def env_in(self, folder, path=None):
+        first = f"{path}{os.pathsep}" if path else ""
+        return {**self.env, "PWD": os.path.normpath(os.path.join(self.copy, folder)), "PATH": first + self.env.get("PATH", "")}
+
+    def spawn(self, command, folder, limit, path=None):
+        self.child = subprocess.Popen(command, cwd=os.path.join(self.copy, folder), env=self.env_in(folder, path), shell=isinstance(command, str),
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                      start_new_session=True, preexec_fn=lambda: os.nice(10))
+        try:
+            return self.child.wait(timeout=max(5, limit))
+        except subprocess.TimeoutExpired:
+            return None
+        finally:
+            self.stop()
+
+    def stop(self):
+        if self.child is None:
+            return
+        strays = below(self.child.pid) if self.child.poll() is None else []
+        for kill, pid in [(os.killpg, self.child.pid), *((os.kill, pid) for pid in strays)]:
+            try:
+                kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        self.child.wait()
+        self.child = None
+
+    def run(self, runner, files=None, bail=False, first=False):
+        """What passed and what failed, or None when it hung or ran out of time.
+        `first` runs the unchanged code, which has no earlier time to be compared with."""
+        report = os.path.join(self.copy, "..", "report")
+        if os.path.exists(report):
+            os.remove(report)
+        near = [os.path.relpath(f, runner.folder or ".") for f in files or []]
+        command = runner.command
+        if runner.kind == "vitest":
+            command = [*command, "run", *near, "--reporter=json", f"--outputFile={report}", "--coverage.enabled=false", *(["--bail=1"] if bail else [])]
+        if runner.kind == "jest":
+            command = [*command, *(["--runTestsByPath", *near] if near else []), "--json", f"--outputFile={report}", "--coverage=false", f"--maxWorkers={self.half}", *(["--bail"] if bail else [])]
+        if runner.kind == "pytest":
+            command = [*command, "-q", "-p", "no:cacheprovider", f"--junitxml={report}", *(["-x"] if bail else []), *near]
+        key = (runner, tuple(near))
+        limit = self.left() if first else min(self.left(), max(30, 5 * self.slowest.get(key, 60)))
+        began = time.time()
+        path = os.path.join(self.copy, "node_modules", ".bin") if runner.kind == "command" else None
+        if runner.kind == "pytest":
+            self.env["PYTHONPATH"] = os.pathsep.join([self.copy, os.path.join(self.copy, "src"), *editable_folders(self.root, self.copy, runner.command[0])])
+        code = self.spawn(command, runner.folder, limit, path)
+        self.runs += 1
+        if code is None:
+            return None
+        self.slowest[key] = max(self.slowest.get(key, 0), time.time() - began)
+        if runner.kind == "command":
+            return Result({"the test command"} if code == 0 else set(), set() if code == 0 else {"the test command"}, set())
+        return self.read_report(runner, report)._replace(code=code)
+
+    def read_report(self, runner, report):
+        passed, failed, files = set(), set(), set()
+        if not os.path.exists(report):
+            return Result(set(), {("the run itself", "")}, set())
+        if runner.kind == "pytest":
+            for case in ElementTree.parse(report).iter("testcase"):
+                if case.find("skipped") is not None:
+                    continue
+                module = (case.get("classname") or case.get("name") or "").replace(".", "/")
+                home = next((f"{up}.py" for up in upwards(module) if up and os.path.exists(os.path.join(self.copy, f"{up}.py"))), module)
+                files.add(home)
+                name = (home, f"{case.get('classname')} {case.get('name')}")
+                bad = case.find("failure") is not None or case.find("error") is not None
+                (failed if bad else passed).add(name)
+            return Result(passed - failed, failed, files)
+        with open(report, encoding="utf-8") as fh:
+            suites = json.load(fh).get("testResults") or []
+        for suite in suites:
+            name = os.path.relpath(os.path.realpath(suite["name"]), os.path.realpath(self.copy))
+            cases = suite.get("assertionResults") or []
+            files.add(name)
+            if suite.get("status") == "failed" and not any(c["status"] == "failed" for c in cases):
+                failed.add((name, "did not load"))
+            for case in cases:
+                if case["status"] in ("passed", "failed"):
+                    (passed if case["status"] == "passed" else failed).add((name, case["fullName"]))
+        return Result(passed - failed, failed, files)
+
+    def before(self, runner, files=None):
+        """The same tests on the unchanged code."""
+        key = (runner, tuple(sorted(files or [])))
+        if key not in self.known:
+            self.known[key] = self.run(runner, files, first=True)
+        return self.known[key]
+
+    def noticed(self, runner, files=None):
+        """(whether a test noticed, in which files): None when the clock and not the change ended it."""
+        base = self.before(runner, files)
+        now = self.run(runner, files, bail=not base.failed)
+        if now is None:
+            return (True if self.left() > 5 else None), []
+        fresh = now.failed - base.failed
+        named = {name for name, _ in fresh if name in now.files} if runner.kind != "command" else set()
+        where = sorted(name for name in named if os.path.isfile(os.path.join(self.copy, name)))
+        unhandled = runner.kind == "vitest" and base.code == 0 and now.code != 0
+        return bool(fresh) or unhandled or len(now.passed) < len(base.passed), where
+
+
+# What each piece says
+
+class Search:
+    def __init__(self, root, copy, start, tests, command, limit, minutes):
+        self.root, self.copy, self.start, self.tests, self.limit = root, copy, start, tests, limit
+        self.pause = time.time() + minutes * 60 * 0.6
+        self.notes, self.unloaded, self.blind, self.not_run, self.unread, self.noticed, self.near = [], [], [], [], [], 0, {}
+        self.command = Runner("command", "", command) if command else None
+        tracked = names(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+        every_test = {p: read(os.path.join(copy, p)) for p in tracked if TEST.search(p) and os.path.isfile(os.path.join(copy, p))}
+        self.test_files = {p: text for p, text in every_test.items() if not SLOW.search(p)}
+        self.slow_files = {p: text for p, text in every_test.items() if SLOW.search(p)}
+        self.manifests = {os.path.dirname(p): package(os.path.join(copy, os.path.dirname(p)))
+                          for p in tracked if os.path.basename(p) == "package.json"}
+
+    def runner(self, path):
+        if self.command:
+            return self.command
+        if path.endswith(".py"):
+            return python_runner(self.root, self.copy)
+        found = js_runner(self.copy, os.path.dirname(path)) if JS.search(path) else None
+        return found or plain_runner(self.root, self.copy)
+
+    def naming(self, path):
+        stem = re.sub(r"\.[^/.]+$", "", os.path.basename(path))
+        stem = os.path.basename(os.path.dirname(path)) if stem in ("index", "__init__") else stem
+        return stem, re.compile(r"[\"'/.\s]" + re.escape(stem) + (r"\b" if path.endswith(".py") else r"(?:\.[cm]?[jt]sx?)?[\"']"))
+
+    def left_out(self, path):
+        """The slow tests that name this file and that no run here included."""
+        if self.runner(path).kind == "command":
+            return []
+        ran = {name for result in self.tests.known.values() if result for name in result.files}
+        naming = self.naming(path)[1]
+        return [t for t, text in self.slow_files.items() if t not in ran and t.endswith(".py") == path.endswith(".py") and naming.search(text)]
+
+    def tests_near(self, path, runner, changed_tests):
+        """The tests beside the file, the ones that name it, and the ones this change touched."""
+        if runner.kind == "command":
+            return []
+        stem, naming = self.naming(path)
+        same = lambda t: t.endswith(".py") == path.endswith(".py") and self.runner(t) == runner
+        beside = [t for t in self.test_files if os.path.basename(t).split(".")[0].replace("test_", "") == stem and same(t)]
+        named = [t for t, text in self.test_files.items() if naming.search(text) and same(t)]
+        touched = [t for t in changed_tests if t in self.test_files and same(t)]
+        return list(dict.fromkeys([*beside, *(t for t in touched if t in named), *named, *touched]))[:NEAR]
+
+    def loaded_by_none(self, path, runner):
+        """Whether the runner itself says no test reaches this file."""
+        inside = os.path.relpath(path, runner.folder or ".")
+        report = os.path.join(self.copy, "..", "related")
+        if runner.kind == "jest":
+            try:
+                found = subprocess.run([*runner.command, "--findRelatedTests", inside, "--listTests"], capture_output=True, text=True,
+                                       cwd=os.path.join(self.copy, runner.folder), env=self.tests.env_in(runner.folder), timeout=max(5, min(self.tests.left(), 120)))
+            except subprocess.TimeoutExpired:
+                return False
+            return found.returncode == 0 and not found.stdout.strip()
+        if runner.kind != "vitest":
+            return False
+        if os.path.exists(report):
+            os.remove(report)
+        self.tests.spawn([*runner.command, "related", inside, "--run", "--passWithNoTests", "-t", "no test has this name", "--reporter=json",
+                          f"--outputFile={report}", "--coverage.enabled=false"], runner.folder, min(self.tests.left(), 120))
+        if not os.path.exists(report):
+            return False
+        with open(report, encoding="utf-8") as fh:
+            return not json.load(fh).get("testResults")
+
+    def write(self, now, pieces):
+        by_path = {}
+        for piece in pieces:
+            by_path.setdefault(piece.path, []).append(piece)
+        for path, group in by_path.items():
+            self.put(path, undone(now[path], group))
+        return by_path
+
+    def put(self, path, text):
+        with open(os.path.join(self.copy, path), "w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
+            fh.write(text)
+
+    def without(self, now, pieces, ask):
+        touched = self.write(now, pieces)
+        try:
+            return ask()
+        finally:
+            for path in touched:
+                self.put(path, now[path])
+
+    def readers_of(self, folder):
+        """The packages of this repository that use the one in `folder`, directly or through another."""
+        found, queue = [], [folder]
+        while queue:
+            name = self.manifests.get(queue.pop(), {}).get("name")
+            more = [f for f, m in self.manifests.items() if name and name in dependencies(m) and f not in found and f != folder]
+            found += more
+            queue += more
+        return found
+
+    def suites_for(self, pieces):
+        """Every suite that can see these pieces, and the packages to build first so that it does."""
+        runners, builds = [], []
+        for path in dict.fromkeys(p.path for p in pieces):
+            own = self.runner(path)
+            runners.append(own)
+            folder = next((up for up in upwards(os.path.dirname(path)) if up in self.manifests), "")
+            readers = [r for r in (js_runner(self.copy, f) for f in self.readers_of(folder)) if r and r != own] if own.kind in ("vitest", "jest") else []
+            if not readers:
+                continue
+            manifest = self.manifests[folder]
+            built = ENTRY.search(json.dumps([manifest.get("main"), manifest.get("exports"), manifest.get("module")]))
+            script = (manifest.get("scripts") or {}).get("build")
+            if built and folder not in builds:
+                if not script or not self.build(folder, script):
+                    self.note(f"the tests of {', '.join(sorted({r.folder or 'the root' for r in readers}))} read a built copy of {folder}, which could not be built here, so they did not count")
+                    continue
+                builds.append(folder)
+            runners += readers
+        return list(dict.fromkeys(runners)), builds
+
+    def note(self, text):
+        if text not in self.notes:
+            self.notes.append(text)
+
+    def build(self, folder, script):
+        bins = os.pathsep.join(os.path.join(self.copy, up, "node_modules", ".bin") for up in upwards(folder))
+        return self.tests.spawn(script, folder, min(self.tests.left(), 180), bins) == 0
+
+    def ask_all(self, now, pieces, runners, builds):
+        """(what noticed: "tests", "time" or None, the runner and test files that did, whether every build passed).
+        A build stopped by a type error has usually written its code by then, and types are not tests."""
+        def ask():
+            built = all([self.build(folder, self.manifests[folder]["scripts"]["build"]) for folder in builds])
+            for runner in runners:
+                said, where = self.tests.noticed(runner)
+                if said is not False:
+                    return ("tests" if said else "time"), (runner, where), built
+            return None, None, built
+        return self.without(now, pieces, ask)
+
+    def confirm(self, now, pieces):
+        """The pieces the whole suite does not notice either, and the ones there was no time to ask about.
+        All of them are undone at once: a green suite settles every one, and a red one names the
+        test file to try each piece against."""
+        left, late = list(pieces), []
+        if not left or all(self.runner(p.path).kind == "command" for p in left):
+            return left, late
+        for runner in self.suites_for(left)[0]:
+            base = self.tests.before(runner)
+            if base is None or not base.passed:
+                return [], left
+            if base.failed:
+                self.note(f"{len(base.failed)} test(s) of {runner.folder or 'this repository'} already fail before anything is undone, so they did not count")
+        while len(left) > 1:
+            runners, builds = self.suites_for(left)
+            said, where, built = self.ask_all(now, left, runners, builds)
+            if said is None and built:
+                return left, late
+            if said == "time":
+                return [], left
+            guilty = self.guilty(now, left, *where, builds) if said else []
+            if not guilty:
+                break
+            self.noticed += len(guilty)
+            left = [p for p in left if p not in guilty]
+        alone = []
+        for piece in left:
+            runners, builds = self.suites_for([piece])
+            said, _, built = self.ask_all(now, [piece], runners, builds) if self.tests.left() > 10 else ("time", None, True)
+            piece.typed = not built
+            self.noticed += said == "tests"
+            alone += [piece] if said is None else []
+            late += [piece] if said == "time" else []
+        return alone, late
+
+    def find_unread(self, now, pieces):
+        """The files whose tests stay green with nothing but nonsense in them. None of those tests reads the
+        file, or they read another copy of it, and either way their silence about a piece says little."""
+        for path in dict.fromkeys(p.path for p in pieces):
+            if self.tests.left() < 10:
+                return
+            whole = Piece(path, [(1, len(lines_of(now[path])), ["%%% (not code\n"])])
+            runner, near = self.runner(path), self.near.get(path)
+            if near and self.without(now, [whole], lambda: self.tests.noticed(runner, near)[0]):
+                continue
+            said, _, built = self.ask_all(now, [whole], *self.suites_for([whole]))
+            self.unread += [path] if said is None and built else []
+
+    def guilty(self, now, pieces, runner, files, builds):
+        """The pieces that turn these test files red by themselves."""
+        if not files or self.tests.before(runner, files) is None:
+            return []
+        def ask(needs):
+            for folder in needs:
+                self.build(folder, self.manifests[folder]["scripts"]["build"])
+            return self.tests.noticed(runner, files)[0]
+
+        found = []
+        for piece in pieces:
+            elsewhere = runner.folder and not piece.path.startswith(f"{runner.folder}/")
+            needs = [folder for folder in builds if elsewhere and piece.path.startswith(f"{folder}/")]
+            found += [piece] if self.without(now, [piece], lambda: ask(needs)) else []
+        return found
+
+    def look(self, now, found, whole, inner, changed_tests):
+        queue = [*found, *(piece for block in whole for piece in inner[block])]
+        survivors, asked = [], 0
+        while queue:
+            piece = queue.pop(0)
+            if any(piece.inside(other) for other in survivors) or piece.path in [*self.unloaded, *self.blind]:
+                continue
+            if asked >= self.limit or time.time() > self.pause:
+                self.not_run.append(piece)
+                continue
+            runner = self.runner(piece.path)
+            near = self.near.setdefault(piece.path, self.tests_near(piece.path, runner, changed_tests))
+            asked += 1
+            if not near and runner.kind != "command":
+                if self.nobody_reads(piece.path, runner):
+                    self.unloaded.append(piece.path)
+                    continue
+                survivors.append(piece)
+                continue
+            base = self.tests.before(runner, near)
+            if base is None:
+                raise Refusal("the tests did not finish on the unchanged code in the time given")
+            if runner.kind == "command" and base.failed:
+                raise Refusal(f"`{runner.command}` fails before anything is undone, so it cannot judge a piece")
+            if not base.passed:
+                self.blind.append(piece.path)
+                continue
+            said = self.without(now, [piece], lambda: self.tests.noticed(runner, near)[0])
+            if said is None:
+                self.not_run.append(piece)
+            elif said:
+                self.noticed += 1
+                queue += inner.get(piece, [])
+            else:
+                survivors.append(piece)
+        return survivors
+
+    def nobody_reads(self, path, runner):
+        folder = next((up for up in upwards(os.path.dirname(path)) if up in self.manifests), "")
+        readers = [f for f in self.readers_of(folder) if js_runner(self.copy, f)]
+        return not readers and self.loaded_by_none(path, runner)
+
+
+def shown(piece, now):
+    """The piece as a diff, short enough to read in a list."""
+    lines = [line.rstrip("\r\n") for line in lines_of(now[piece.path])]
+    out = []
+    for first, count, before in piece.edits:
+        out += [f"-{line.rstrip()}" for line in before] + [f"+{line}" for line in lines[first - 1:first - 1 + count]]
+    return out if len(out) <= 14 else [*out[:12], f"  ... {len(out) - 12} more lines"]
+
+
+def spot(piece):
+    return f"{piece.path}:{piece.first}" + (f"-{piece.last}" if piece.last > piece.first else "")
+
+
+def headline(alone, late, asked, gone):
+    if alone:
+        return f"{alone} of the {asked} pieces undone left every test passing"
+    if late:
+        return f"none of the {asked} pieces undone is confirmed as unnoticed"
+    if asked:
+        return f"a test noticed each of the {asked} pieces undone"
+    return "only code this change removed was put back" if gone else "no piece of this change was undone"
+
+
+def report(search, split, alone, late, seconds):
+    now, noise = split.now, split.noise
+    asked = search.noticed + len(alone) + len(late)
+    tests = max((len(r.passed) for r in search.tests.known.values() if r), default=0)
+    gone = [p for p in alone if p.kind == "gone"]
+    alone = [p for p in alone if p.kind != "gone"]
+    print(f"{headline(len(alone), len(late), asked - len(gone), len(gone))}   ({search.tests.runs} runs of up to {tests} tests, {seconds:.0f} s)")
+    for piece in alone:
+        typed = ", though the build refuses it for its types" if piece.typed else ""
+        print(f"\n  {spot(piece)}   {UNDONE[piece.kind]}{typed}")
+        print("\n".join(f"    {line}" for line in shown(piece, now)))
+        for test in search.left_out(piece.path):
+            print(f"    not run here, and it names this file: {test}")
+        if piece.path in search.unread:
+            print("    the tests stay green with this whole file broken, so none that ran here reads it")
+    listed = lambda title, items: items and print(f"\n{title}\n" + "\n".join(f"  {item}" for item in items))
+    was = lambda p: f"{spot(p)}   -{next(line for _, _, before in p.edits for line in before if line.strip()).strip()}"
+    naming = lambda path: path + "".join(f"\n    not run here, and it names this file: {test}" for test in search.left_out(path))
+    listed("Code this change removed, and no test notices when it is back:", [was(p) for p in gone])
+    listed("Functions and classes this change removed, not asked about, because nothing calls them once they are back:", [was(p) for p in split.removed])
+    listed("No test that ran here loads these changed files, so nothing in them was asked about:", [naming(path) for path in search.unloaded])
+    listed("New files with no `if` or call this command can undo, so nothing in them was asked about:", split.bare)
+    listed("Does not parse when undone by itself, so it was not asked about:", [spot(p) for p in split.broken])
+    listed("The tests of these files already fail before anything is undone, so nothing in them was asked about:", search.blind)
+    listed("Unnoticed by the tests near them, and the whole suite did not run or had no time to:", [spot(p) for p in late])
+    listed("Not asked, out of time or past the limit of pieces:", [spot(p) for p in search.not_run])
+    listed("Note:", search.notes)
+    if noise:
+        print(f"\nLeft out: {noise} piece(s) that change only types, imports, comments, texts or log lines.")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="kit unnoticed", description=__doc__.split("\n")[0])
+    parser.add_argument("commit", nargs="?")
+    parser.add_argument("--here", action="store_true")
+    parser.add_argument("--test", metavar="COMMAND")
+    parser.add_argument("--minutes", type=float, default=10)
+    parser.add_argument("--pieces", type=int, default=40)
+    parser.add_argument("--json", metavar="FILE")
+    args = parser.parse_args()
+    if args.here and (args.test or args.json):
+        raise Refusal("--here runs without asking the user, so it takes neither --test nor --json")
+    began = time.time()
+    root = (git(os.getcwd(), "rev-parse", "--show-toplevel") or "").strip()
+    if not root:
+        raise Refusal("this is not a git repository")
+    start = where_it_starts(root, args.commit)
+    gone = set(names(root, "diff", "-z", "--name-only", "--no-renames", "--diff-filter=D", start))
+    touched = [p for p in names(root, "diff", "-z", "--name-only", "--no-renames", start) if p not in gone]
+    added = set(names(root, "diff", "-z", "--name-only", "--no-renames", "--diff-filter=A", start))
+    untracked = names(root, "ls-files", "-z", "--others", "--exclude-standard")
+    is_code = lambda p: CODE.search(p) and not TEST.search(p) and not ASIDE.search(p) and is_plain_file(os.path.join(root, p))
+    changed = [p for p in touched if is_code(p) and p not in added]
+    new = [p for p in dict.fromkeys([*touched, *untracked]) if is_code(p) and p not in changed]
+    if not changed and not new:
+        raise Refusal(f"no code outside the tests changed since {start[:8]}")
+
+    place = place_for_copy(root)
+    clear_leftovers(place)
+    home = tempfile.mkdtemp(prefix=PREFIX, dir=place)
+    copy = os.path.join(home, os.path.basename(root))
+    tests = Tests(root, copy, began + args.minutes * 60)
+    for stop in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(stop, lambda *_: sys.exit(143))
+    try:
+        os.mkdir(copy)
+        # An empty .env ends the search a loader makes in the folders above, where the user's real one can be.
+        open(os.path.join(home, ".env"), "w").close()
+        outside = make_copy(root, copy)
+        search = Search(root, copy, start, tests, args.test, args.pieces, args.minutes)
+        for path in outside:
+            search.note(f"{path} links to a place outside this repository, so the copy does not have it")
+        judged = [p for p in [*changed, *new] if search.runner(p)]
+        if not judged:
+            raise Refusal("no test runner was recognised here (vitest, jest, pytest or an npm test script), so name the command: --test \"<command>\"")
+        for path in set(changed + new) - set(judged):
+            search.note(f"{path} has no test runner this command knows, so it was not asked about")
+        split = pieces_of(root, copy, start, [p for p in changed if p in judged], [p for p in new if p in judged])
+        survivors = search.look(split.now, split.found, split.whole, split.inner, [p for p in [*touched, *untracked] if TEST.search(p)])
+        alone, late = search.confirm(split.now, sorted(survivors, key=lambda p: (p.path, p.first)))
+        search.find_unread(split.now, alone)
+    finally:
+        tests.stop()
+        shutil.rmtree(home, ignore_errors=True)
+    seconds = time.time() - began
+    report(search, split, alone, late, seconds)
+    if args.json:
+        rows = lambda pieces: [{"path": p.path, "first": p.first, "last": p.last, "kind": p.kind, "typed": p.typed, "left_out": search.left_out(p.path), "unread": p.path in search.unread, "diff": shown(p, split.now)} for p in pieces]
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump({"unnoticed": rows(alone), "late": rows(late), "not_run": rows(search.not_run), "unloaded": search.unloaded, "blind": search.blind,
+                       "removed": rows(split.removed), "broken": rows(split.broken), "bare": split.bare,
+                       "noticed": search.noticed, "noise": split.noise, "notes": search.notes, "runs": tests.runs, "seconds": round(seconds)}, fh)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Refusal as why:
+        print(why, file=sys.stderr)
+        sys.exit(3)
