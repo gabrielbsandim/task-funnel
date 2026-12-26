@@ -32,7 +32,7 @@ COMMENT = re.compile(r"^\s*(#|//|/?\*)")
 
 
 def git(*args):
-    return subprocess.run(["git", *args], capture_output=True, text=True)
+    return subprocess.run(["git", *args], capture_output=True, text=True, errors="replace")
 
 
 def looser_lines(patch):

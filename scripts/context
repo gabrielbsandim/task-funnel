@@ -164,12 +164,16 @@ def write_rate(rates, u):
     return rates["cw1h"] if split.get("ephemeral_1h_input_tokens") else rates["cw"]
 
 
+def rates_at(model, prompt):
+    """The rates of a request whose whole prompt, cached or not, is this many tokens."""
+    rates = rates_for(model)
+    return LONG_HAIKU if rates is PRICES["haiku"] and prompt > LONG_PROMPT else rates
+
+
 def cost(u, model=None):
     """One request's list price, at the tier its own model is billed at."""
-    rates = rates_for(model if model is not None else u.get("_model"))
     read, written = u.get("cache_read_input_tokens", 0), u.get("cache_creation_input_tokens", 0)
-    if rates is PRICES["haiku"] and u.get("input_tokens", 0) + read + written > LONG_PROMPT:
-        rates = LONG_HAIKU
+    rates = rates_at(model if model is not None else u.get("_model"), u.get("input_tokens", 0) + read + written)
     hour = min(written, (u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0)
     return (
         u.get("input_tokens", 0) * rates["in"]
@@ -536,7 +540,7 @@ def main(argv):
     )
     free_pct = max(0, round((args.window - used) * 100 / args.window))
     verdict, advice = band(used, free_pct)
-    rates = rates_for(last.get("_model"))
+    rates = rates_at(last.get("_model"), used)
     written = next((u for u in reversed(reqs) if u.get("cache_creation_input_tokens")), last)
     write = write_rate(rates, written)
     payback = payback_turns(used, rates["cr"], write)

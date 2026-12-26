@@ -203,7 +203,7 @@ in no commit, and a missing fix stage runs the first pass (`tests/test-gate-ship
 **Migrations.** In three private repositories, 11 commits edited a migration that was already merged.
 `kit gate ship` was run on the state right before each: 6 of the 11 held a migration that fails on an empty
 database, and it names all 6, a syntax error among them. The other 5 applied, so it would not have stopped
-them. On the current state of 8 repositories, 587 migrations, it stops none. It takes 3 to 13 seconds, only
+them. On the current state of 8 repositories, 587 migrations, it stops none. It takes 3 to 15 seconds, only
 when the branch touched a migration. A migration that fails only on a table with rows in it is not caught.
 
 **Secrets.** `gitleaks` over up to 300 of the last commits in each of 9 repositories gives 20 findings, and by file and name

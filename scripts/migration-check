@@ -8,9 +8,9 @@ one request, which is how `prisma migrate deploy` sends it: a new enum value use
 that adds it fails here as it would there. The database is a throwaway container with no
 network, from an image this machine already has; nothing is downloaded.
 
-Exit 1 when a migration this branch added or edited does not apply. Everything else is one
-line on stderr: a migration edited after it reached the base, a break the branch inherited, an
-extension the image lacks, and a machine where nothing could be applied.
+Exit 3 when a migration this branch added or edited does not apply. Everything else is one
+line on stderr: a migration edited after it reached the base, a break the branch inherited,
+something the image lacks, another database, and a machine where nothing could be applied.
 """
 import argparse
 import io
@@ -20,11 +20,12 @@ import subprocess
 import sys
 import tarfile
 
-MIGRATION = re.compile(r"^(?P<folder>(?:.*/)?migrations)/(?P<name>[^/]+)/migration\.sql$")
+MIGRATION = re.compile(r"^(?P<folder>(?:.*/)?migrations)/(?P<name>[^/]+)/migration\.sql$", re.S)
 # The server lacks something the real one has, so the file was not judged.
-SETUP = re.compile(r"extension \"[^\"]*\" is not available|extension control file|role \"[^\"]*\" does not exist"
+SETUP = re.compile(r"extension \"[^\"]*\" is not available|extension control file|(?:role|database) \"[^\"]*\" does not exist"
                    r"|shared_preload_libraries")
 SECONDS = 180
+BROKEN = 3
 LEDGER = """CREATE TABLE "_prisma_migrations" (id varchar(36) PRIMARY KEY DEFAULT gen_random_uuid(),
 checksum varchar(64) NOT NULL DEFAULT '', finished_at timestamptz, migration_name varchar(255) NOT NULL, logs text,
 rolled_back_at timestamptz, started_at timestamptz NOT NULL DEFAULT now(), applied_steps_count integer NOT NULL DEFAULT 1)"""
@@ -34,8 +35,8 @@ mkdir /m && tar -xf - -C /m && cd /m || exit 3
 run() { psql -h 127.0.0.1 -U postgres -X -q -v ON_ERROR_STOP=1 "$@" >/dev/null; }
 i=0; until run -c 'SELECT 1' 2>/dev/null; do i=$((i + 1)); [ $i -lt 150 ] || exit 3; sleep 0.2; done
 run -c "$LEDGER" || exit 3
-for d in *; do
-  done_="INSERT INTO \"_prisma_migrations\" (migration_name, finished_at) VALUES ('$d', now())"
+for d in *.sql; do
+  done_="$(cat "${d%.sql}.done")"
   if [ "$(wc -c < "$d")" -lt 100000 ]; then run -c "$(cat "$d")" -c "$done_"; else run -1 -f "$d" && run -c "$done_"; fi \
     || { echo "FAILED $d"; exit 4; }
 done
@@ -43,11 +44,13 @@ done
 
 
 def say(text):
-    print("migration      " + text, file=sys.stderr)
+    line = " ".join(text.split()).encode(errors="replace").decode()
+    print("migration      " + line, file=sys.stderr)
 
 
 def git(*args):
-    return subprocess.run(["git", "-c", "core.quotepath=off", *args], capture_output=True, text=True).stdout
+    """What git printed. A path or a file that is not UTF-8 comes back as it went in."""
+    return subprocess.run(["git", *args], capture_output=True).stdout.decode(errors="surrogateescape")
 
 
 def docker(*args, **kwargs):
@@ -68,11 +71,15 @@ def image():
 def archive(folder, names):
     packed = io.BytesIO()
     with tarfile.open(fileobj=packed, mode="w") as tar:
-        for name in names:
-            sql = git("show", f"HEAD:{folder}/{name}/migration.sql").encode()
-            entry = tarfile.TarInfo(name)
-            entry.size, entry.mode = len(sql), 0o644
-            tar.addfile(entry, io.BytesIO(sql))
+        for i, name in enumerate(names):
+            quoted = name.replace("'", "''")
+            files = {"sql": git("show", f"HEAD:{folder}/{name}/migration.sql"),
+                     "done": f"""INSERT INTO "_prisma_migrations" (migration_name, finished_at) VALUES ('{quoted}', now())"""}
+            for kind, text in files.items():
+                body = text.encode(errors="surrogateescape")
+                entry = tarfile.TarInfo(f"{i:05}.{kind}")
+                entry.size, entry.mode = len(body), 0o644
+                tar.addfile(entry, io.BytesIO(body))
     return packed.getvalue()
 
 
@@ -81,27 +88,28 @@ def apply(folder, names, using):
     box = f"kit-migrations-{os.getpid()}"
     try:
         started = docker("run", "-d", "--rm", "--name", box, "--network", "none", "--memory", "1g",
-                         "--tmpfs", "/var/lib/postgresql/data", "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
+                         "--tmpfs", "/pg", "-e", "PGDATA=/pg", "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
                          "-e", "LEDGER=" + LEDGER, "--entrypoint", "timeout", using, str(SECONDS + 60),
                          "docker-entrypoint.sh", "postgres", "-c", "fsync=off")
         if started.returncode:
             return None
         done = docker("exec", "-i", box, "sh", "-c", APPLY, input=archive(folder, names))
-        failed = re.search(r"^FAILED (.+)$", done.stdout.decode(), re.M)
+        failed = re.search(r"^FAILED (\d+)", done.stdout.decode(), re.M)
         if done.returncode and not failed:
             return None
         said = re.search(r"ERROR:\s+(.*)", done.stderr.decode(errors="replace"))
-        return failed and failed.group(1), said.group(1) if said else ""
+        return failed and names[int(failed.group(1))], said.group(1) if said else ""
     finally:
         docker("rm", "-f", box)
 
 
 def check(folder, touched, base):
     lock = git("show", f"HEAD:{folder}/migration_lock.toml")
-    if lock and "postgresql" not in lock:
+    if "postgresql" not in lock:
+        say(f"{folder} was not judged: its migration_lock.toml does not name postgresql")
         return 0
     names = sorted(MIGRATION.match(path)["name"] for path in
-                   git("ls-tree", "-r", "--name-only", "HEAD", "--", folder + "/").splitlines() if MIGRATION.match(path))
+                   git("ls-tree", "-rz", "--name-only", "HEAD", "--", folder + "/").split("\0") if MIGRATION.match(path))
     try:
         using = image()
         result = apply(folder, names, using) if using else None
@@ -121,7 +129,7 @@ def check(folder, touched, base):
         say(f"{failed} does not apply to an empty database, and it is not in this branch: {error}")
         return 0
     say(f"{failed} does NOT APPLY to an empty {using}: {error}")
-    return 1
+    return BROKEN
 
 
 def main():
@@ -131,10 +139,11 @@ def main():
     os.chdir(git("rev-parse", "--show-toplevel").strip() or ".")
     fork = git("merge-base", base, "HEAD").strip()
     if not fork:
+        say(f"was not looked for: this checkout shares no commit with {base}")
         return 0
     folders = {}
-    for line in git("diff", "--name-status", "--no-renames", fork, "HEAD").splitlines():
-        status, path = line.split("\t", 1)
+    changed = git("diff", "--name-status", "--no-renames", "-z", fork, "HEAD").split("\0")
+    for status, path in zip(changed[::2], changed[1::2]):
         found = MIGRATION.match(path)
         if not found:
             continue

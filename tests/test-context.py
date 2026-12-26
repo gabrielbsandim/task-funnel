@@ -34,7 +34,7 @@ def check(name, cond, detail=""):
         failures.append(f"{name}: {detail}")
 
 
-def transcript(cfg, project, session, reqs):
+def transcript(cfg, project, session, reqs, model="claude-opus-5"):
     """A transcript with one assistant row per usage dict given."""
     d = os.path.join(cfg, "projects", project)
     os.makedirs(d, exist_ok=True)
@@ -44,7 +44,7 @@ def transcript(cfg, project, session, reqs):
             fh.write(json.dumps({
                 "type": "assistant", "timestamp": "2026-08-18T00:%02d:00.000Z" % (n % 60),
                 "requestId": f"req_{n}",
-                "message": {"id": f"msg_{n}", "model": "claude-opus-5", "usage": u},
+                "message": {"id": f"msg_{n}", "model": model, "usage": u},
             }) + "\n")
     return path
 
@@ -194,6 +194,12 @@ try:
     out, rc = run(cfg, "--project", hollow)
     check("8b a transcript with no requests exits 2", rc == 2, f"rc={rc} out={out!r}")
     check("8b and does not invent a verdict", "HOLD" not in out, out)
+
+    # 8c. Haiku 5.5 charges a request more once its prompt passes 100,000 tokens.
+    for size, price in ((80_000, 0.01), (200_000, 0.12)):
+        transcript(cfg, "-p", "longhaiku", [usage(read=size)], model="claude-haiku-5-5")
+        out, _ = run(cfg, "--session", "longhaiku", "--json")
+        check(f"8c a rewrite of {size} tokens on Haiku 5.5", json.loads(out)["one_rewrite_now"] == price, out)
 
     # 9. The window is overridable, because Haiku is 200k and a fixed 1M would
     #    report a full Haiku session as almost empty.

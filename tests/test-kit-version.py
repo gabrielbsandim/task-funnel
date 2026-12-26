@@ -142,6 +142,8 @@ def main():
     declared = re.findall(r"kit version (\d+\.\d+\.\d+)", skill)
     check("the task skill declares exactly one version", len(declared), 1)
     check("and it is the manifest version", declared[0] if declared else None, manifest)
+    with open(os.path.join(KIT, "README.md")) as fh:
+        check("so does the badge", "v" + manifest in fh.read().split("\n## ")[0], True)
 
     print("\n%d passed, %d failed" % (PASS, FAIL))
     return 1 if FAIL else 0

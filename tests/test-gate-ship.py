@@ -135,8 +135,10 @@ with open(os.environ["FAKE_LOG"], "a") as fh:
 mode = os.environ.get("FAKE_LEAKS", "none")
 if mode == "broken":
     sys.exit("unknown flag")
-found = [] if mode == "none" else [{"RuleID": mode, "File": os.environ.get("FAKE_FILE", "src/pay.ts"), "StartLine": 7,
-                                    "Commit": "abcdef1234567890", "Match": "sk_live_PLAINTEXT"}]
+found = [] if mode == "none" else [{"RuleID": rule, "File": os.environ.get("FAKE_FILE", "src/pay.ts"), "StartLine": 7 + i,
+                                    "Commit": "abcdef1234567890", "Match": "sk_live_PLAINTEXT",
+                                    "Fingerprint": "abcdef1234567890:%s:%d" % (rule, 7 + i)}
+                                   for i, rule in enumerate(mode.split(","))]
 with open(args[args.index("--report-path") + 1], "w") as fh:
     json.dump(found, fh)
 sys.exit(int(args[args.index("--exit-code") + 1]) if found else 0)
@@ -214,6 +216,24 @@ with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as bin
     code, out, log = ship(root, bins, FAKE_LEAKS="generic-api-key")
     check("a word that only looks like a key is named, and ships",
           code == 0 and "generic-api-key in src/pay.ts:7" in out and "PLAINTEXT" not in out, (code, out))
+    code, out, log = ship(root, bins, FAKE_LEAKS=",".join(["generic-api-key"] * 12 + ["github-pat"]))
+    check("the key that stops it is named among many that only look like one, with its fingerprint",
+          code == 1 and "github-pat in" in out and "abcdef1234567890:github-pat:19" in out and "2 more" in out, (code, out))
+    config = open(os.path.join(root, ".claude", "funnel.config.json")).read()
+    write(root, ".claude/funnel.config.json", config.replace('"main"', '"nope"'))
+    git(root, "commit", "-qam", "base")
+    code, out, log = ship(root, bins)
+    check("a base that is not here is said by both checks, and ships",
+          code == 0 and out.count("shares no commit with nope") == 2, (code, out))
+    git(root, "reset", "-q", "--hard", "HEAD~1")
+    git(root, "checkout", "-q", "-b", "feat/latin")
+    with open(os.path.join(os.fsencode(root), b"caf\xe9.txt"), "w") as fh:
+        fh.write("x\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "latin")
+    code, out, log = ship(root, bins)
+    check("a file name that is not UTF-8 ships", code == 0 and "Traceback" not in out, (code, out))
+    git(root, "checkout", "-q", "feat/x")
     for rule, path, want in (("curl-auth-header", "README.md", 0), ("gcp-api-key", "app/google-services.json", 0),
                              ("gcp-api-key", "src/maps.ts", 1), ("private-key", "google-services.json", 1)):
         code, out, log = ship(root, bins, FAKE_LEAKS=rule, FAKE_FILE=path)
@@ -273,6 +293,31 @@ with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as bin
     code, out, log = ship(root, bins)
     check("an extension the image lacks is not the migration's fault", code == 0 and "postgis" in out, (code, out))
 
+    branch("database")
+    migration(root, "003_new", "-- BREAKS database \"app\" does not exist\n")
+    commit()
+    code, out, log = ship(root, bins)
+    check("nor is a database with another name", code == 0 and "not judged" in out, (code, out))
+
+    branch("names")
+    for name in ("003_it's", '004_a"b', "005_a\\b"):
+        migration(root, name, "SELECT 1;\n")
+    commit()
+    code, out, log = ship(root, bins)
+    check("a folder name with a quote or a backslash is applied like any other", code == 0 and "5 applied" in out, (code, out))
+    migration(root, '004_a"b', "-- BREAKS here\n")
+    commit()
+    code, out, log = ship(root, bins)
+    check("and is named when it fails", code == 1 and '004_a"b does NOT APPLY' in out, (code, out))
+
+    branch("no-lock")
+    os.remove(os.path.join(root, "db/migrations/migration_lock.toml"))
+    migration(root, "003_new", "-- BREAKS sqlite\n")
+    commit()
+    code, out, log = ship(root, bins)
+    check("a folder that names no database is not tried", code == 0 and "docker run" not in log and "was not judged" in out,
+          (code, out, log))
+
     branch("edited")
     migration(root, "002_old", "SELECT 2;\n")
     commit()
@@ -300,7 +345,8 @@ with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as bin
     migration(root, "003_new", "SELECT 3;\n")
     commit()
     code, out, log = ship(root, bins)
-    check("another database is not tried on Postgres", code == 0 and "docker run" not in log, (code, out, log))
+    check("another database is not tried on Postgres, and is said",
+          code == 0 and "docker run" not in log and "was not judged" in out, (code, out, log))
 
 
 sys.exit(failures > 0)
