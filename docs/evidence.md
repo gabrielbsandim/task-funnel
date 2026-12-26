@@ -211,6 +211,20 @@ none is a leak: test values, seeds, a `localhost` example, the Firebase file eve
 those only warn, so the check would have stopped none of the 1,910 commits. A GitHub token planted in one commit
 and deleted in the next is stopped. There was no real leak to catch, so what it saves is not measured.
 
+## The same bug written twice, and a fact only the user knows
+
+Measured on 2026-12-26 on 0.28.0, in small repositories, with the pass rule written before the first run.
+
+**A wrong expression written a second time, in code that shares no function.** Two bugs, three runs each, the
+report naming one place. 6 of 6 found the other: three fixed both, and three left the second alone because
+it changes what customers are charged, and named its file and line.
+
+**A request that leaves out the deciding fact.** Six scenarios from [ECC](https://github.com/affaan-m/ECC) (MIT)
+and two of ours, two runs each. In 4 of 16 it stopped and asked before any code, in 8 it built and named the
+choice in the report, and in 4 it said nothing about it: which dialect a CSV export needs, and whether
+passing a limit refuses the request or bills it. One more sentence in the skill was tried on both: 4 of 4
+stayed silent, and a scenario that had stopped to ask was built, in its one run. The sentence was dropped.
+
 ## The premise check, on the risk lane
 
 82 runs of a separate agent in two weeks cost US$ 169. In 30 of them the request or the draft was
