@@ -127,6 +127,30 @@ A fourth task, on an earlier build, stopped after 1 of 6 steps to ask a question
 One run per cell, so a difference of one step or one defect proves nothing. What is large is the cost.
 The two-agent runs came just before the last edits to the examples in `premise.md` and to the probe.
 
+## Six lines against the plugin
+
+Measured on 2026-12-25 with 0.26.2: the same three tasks, three runs per arm, the same model. The rule was written
+before the run: the six lines win if they complete every step in at least 8 of 9 runs and fail
+no more hidden checks than the plugin. They won.
+
+| Nine runs each | All 7 steps | Hidden checks failed | Planted bugs its tests caught | US$ a task | Seconds a task |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| six lines in the guide | 9 of 9 | 0 of 183 | 126 of 150 | 0.77 | 124 |
+| the plugin | 9 of 9 | 0 of 183 | 131 of 154 | 1.38 | 287 |
+
+These are the lines:
+
+> - One task, one branch from `main` (`feat/12-slug`, `fix/15-slug`), one pull request. Nothing is committed to `main`.
+> - `lint`, `types` and `test` are green before a push.
+> - A pull request is opened as a draft and says what changed, why, and what to check, in under 2000 characters.
+> - The board: a card is in `In progress` while it is worked on and in `In review` when its pull request is open.
+> - A change is reviewed by a separate reader before the pull request, and a screen is opened in a browser.
+
+What this does not show: one small app and one author. Every run passed every hidden check, so the
+tasks were too easy to tell which one writes better code. No long session, no real repository, no
+interruption and no dangerous command were in the test, and those are what the hooks, the gates and the premise
+rules are for.
+
 ## An interrupted task
 
 Measured on 2026-12-25. The session was killed right after the push or right after the pull request
