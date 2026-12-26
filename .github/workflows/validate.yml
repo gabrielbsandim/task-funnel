@@ -94,6 +94,7 @@ jobs:
           git config --global user.email ci@example.com
           git config --global user.name ci
           pip install --quiet pyyaml
+          npm install -g --silent typescript@5
           failed=0
           for f in tests/test-*.py tests/check-*.py tests/grader-selftest.py; do
             echo "::group::$f"

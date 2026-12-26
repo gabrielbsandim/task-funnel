@@ -1,6 +1,6 @@
 # task-funnel
 
-[![Version](https://img.shields.io/badge/Version-v0.30.0-blue.svg)](https://github.com/gabrielbsandim/task-funnel/releases)
+[![Version](https://img.shields.io/badge/Version-v0.31.0-blue.svg)](https://github.com/gabrielbsandim/task-funnel/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 **Give Claude Code a task. Get back a reviewed draft pull request. Nothing merges without you.**
@@ -30,6 +30,8 @@ Then, in a Claude Code session inside any git repository:
 
 No configuration, and no file of yours changes. One reader goes through the branch, uncommitted work
 included, and Claude reproduces each finding before showing it to you. What does not reproduce is dropped.
+Meanwhile it undoes your change piece by piece in a throwaway copy, runs your tests, and names the pieces
+no test notices ([how often that was useful](docs/results.md#what-no-test-notices)).
 
 You need Linux or macOS, `git`, `jq` and `python3`.
 

@@ -8,6 +8,8 @@
 #   kit lane [file...]         direct or risk, from risk.paths
 #   kit review [direct|risk]   the review dispatch for this branch, rounds capped per lane
 #   kit review --here [commit] the same reader on the branch as it stands, no config needed
+#   kit unnoticed [commit]     undo the branch piece by piece in a copy, and name the pieces
+#                              no test notices
 #   kit screens [--preflight]  routes the changed screens are reachable at, or whether
 #                              a browser lens can run here at all
 #   kit screens --probe        open those routes in a real browser and print what is
@@ -75,6 +77,7 @@ case "$cmd" in
   board)    exec "$KIT_BIN/board-move" "$@" ;;
   review)   exec "$KIT_BIN/review-package" "$@" ;;
   lane)     exec "$KIT_BIN/review-package" --lane "$@" ;;
+  unnoticed) exec "$KIT_BIN/unnoticed" "$@" ;;
 
   # Three copies of this plugin can disagree at once, and every one of them fails
   # silently. A running session keeps the copy it loaded at startup, so its skills
