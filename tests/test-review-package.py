@@ -64,7 +64,7 @@ def config(root, **extra):
 
 
 def repo():
-    root = tempfile.mkdtemp(prefix="kit-review-")
+    root = os.path.realpath(tempfile.mkdtemp(prefix="kit-review-"))
     git(root, "init", "-q", "-b", "main")
     git(root, "config", "user.email", "t@t")
     git(root, "config", "user.name", "t")
@@ -82,7 +82,7 @@ def here_diff(text):
 
 
 root = repo()
-bare = tempfile.mkdtemp(prefix="kit-here-")
+bare = os.path.realpath(tempfile.mkdtemp(prefix="kit-here-"))
 tree = root + "-wt"
 try:
     # 1. Nothing to read is a refusal that claims no round.
