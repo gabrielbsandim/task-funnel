@@ -39,17 +39,19 @@ detect_pm() {
 }
 
 detect_base() {
-  local ref
+  local ref where
   ref="$(git -C "$REPO_ROOT" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
   if [ -n "$ref" ]; then
     printf '%s' "${ref##*/}"
     return
   fi
-  for candidate in develop main master; do
-    if git -C "$REPO_ROOT" show-ref --verify --quiet "refs/remotes/origin/$candidate"; then
-      printf '%s' "$candidate"
-      return
-    fi
+  for where in remotes/origin heads; do
+    for candidate in develop main master; do
+      if git -C "$REPO_ROOT" show-ref --verify --quiet "refs/$where/$candidate"; then
+        printf '%s' "$candidate"
+        return
+      fi
+    done
   done
   printf 'main'
 }
