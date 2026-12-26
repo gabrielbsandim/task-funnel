@@ -37,7 +37,8 @@ The shape that stayed, on the current models:
 | Sonnet 5.6 | 36 | 55 | 61 | 0.52 | 1.2 |
 
 The rule was written before the run: Sonnet if it came within 3 bugs of Opus on the wide pool.
-It came within 9, so the reviewer runs on Opus. A second Claude reader would have
+It came within 9, so the reviewer runs on Opus where a change can break money, access or data. On the
+direct lane it runs on Sonnet since 0.28.0: the same 36 known bugs, at 40% of the price. A second Claude reader would have
 added 6 serious bugs, under the 8 the rule asked for, so there is one reader. About one new claim in five
 was refuted (20% and 25%), which is why a verifier stands between a finding and a fix.
 
@@ -98,7 +99,7 @@ that ran twice. Remove work before overlapping it, and never run two test suites
 ## Whole tasks, from an issue to a draft pull request
 
 Three issues in a small app with a server, a database file and a board: a new screen, a permission
-change on money, and a file import. One run per arm, Opus 5.6. "Steps" are seven things checked from
+change on money, and a file import. One run per arm on earlier builds, Opus 5.6; the nine-run version is [below](#no-plugin-0250-and-0280). "Steps" are seven things checked from
 outside the session: checks after the last edit, a second reader, the screen opened in a browser, a
 pushed branch, a draft pull request, the card moved, and main left alone.
 
@@ -126,6 +127,39 @@ A fourth task, on an earlier build, stopped after 1 of 6 steps to ask a question
 
 One run per cell, so a difference of one step or one defect proves nothing. What is large is the cost.
 The two-agent runs came just before the last edits to the examples in `premise.md` and to the probe.
+
+## No plugin, 0.25.0 and 0.28.0
+
+Measured on 2026-12-26: a new screen (direct lane), a permission change on money and a file import (risk
+lane), three runs per arm, 27 in all, Opus 5.6 in the session, one run at a time with the arms interleaved.
+Both rules were written before the first run, and both were met:
+
+1. Better than no plugin: every step done in at least 8 of 9 runs, in at most 5 without the plugin, and no
+   more hidden checks failed.
+2. Better than 0.25.0: at least as many full runs, no more hidden checks failed, a share of planted bugs
+   caught at most 5 points lower, and cheaper in total and in at least 2 of the 3 tasks.
+
+| Nine runs each | All 7 steps | Hidden checks failed | Planted bugs its tests caught | US$ a task | Seconds a task |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Claude, no plugin | 0 of 9 | 0 of 183 | 129 of 158 | 0.50 | 84 |
+| 0.25.0 | 9 of 9 | 0 of 183 | 139 of 160 | 1.48 | 297 |
+| **0.28.0** | 9 of 9 | 0 of 183 | 141 of 159 | 1.29 | 218 |
+
+| Mean of three runs | No plugin | 0.25.0 | 0.28.0 |
+| --- | ---: | ---: | ---: |
+| screen | US$ 0.42, 64 s | US$ 1.08, 193 s | US$ 0.83, 141 s |
+| permission on money | US$ 0.40, 60 s | US$ 1.57, 265 s | US$ 1.16, 183 s |
+| import | US$ 0.68, 128 s | US$ 1.80, 435 s | US$ 1.88, 330 s |
+
+What this does not show:
+
+- Better code. Every run of every arm passed every hidden check, so the tasks were too easy to tell.
+- That Claude alone ignored an order. It missed the same three steps in all nine runs: a second reader, a
+  draft (its pull requests were ready for review) and the card. The guide of the test repository asks for none of them.
+- That 0.28.0 is cheaper everywhere: the import cost 4% more, and three runs a task is few.
+- Which change saved the money. The two versions differ by the whole rewrite, not only by the light direct lane.
+- That the plugin beats writing the process down: [six lines in the guide](#six-lines-against-the-plugin)
+  cost US$ 0.77 a task on the same tasks the day before.
 
 ## Six lines against the plugin
 
@@ -244,7 +278,7 @@ US$ 2.30 for a scoped one.
 ## The size of the skill
 
 After a compaction Claude Code attaches each skill again, cut at 20,000 characters. The skill
-had 24,059, so its last stages were lost in most long tasks. It is now one file under 9,500, and
+had 24,059, so its last stages were lost in most long tasks. It is now one file under 10,000, and
 `tests/test-skill-contract.py` fails above 18,500.
 
 ## Context

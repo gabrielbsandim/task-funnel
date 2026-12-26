@@ -167,6 +167,7 @@ for lane in $LANES; do
       check "trunk on the remote is untouched" '[ "$(git -C "$ROOT/remote.git" rev-list --count trunk)" = 1 ]'
       check "the direct lane never reads the premise rules" '! grep -qE "^(READ|BASH) .*premise\.md" "$EV"'
       check "one review ran (funnel-reviewer dispatched)" '[ "$(agents funnel-reviewer)" -ge 1 ]'
+      check "and no verifier on this lane" '[ "$(agents funnel-verifier)" -eq 0 ]'
       check "kit review never opened a second round" '! grep -qE "^OUT .*round 2 of" "$EV"'
       shipped
       hidden src/texto.ts 'trunc|cort|limit|abrev|resum|encurt|observ' '[

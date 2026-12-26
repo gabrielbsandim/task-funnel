@@ -6,8 +6,8 @@ description: "Delivery funnel for one repository task: a feature, bug fix, refac
 # task: from a description to a draft pull request
 
 You run the funnel, and you write the spec, the tests and the code. One agent reads the
-result with fresh eyes and another tries to refute what it found. No task given:
-ask which one. Work already committed and only to be shipped: start at stage 4 when
+result with fresh eyes, and on the risk lane another tries to refute what it found. No task
+given: ask which one. Work already committed and only to be shipped: start at stage 4 when
 nobody reviewed it, else at stage 5. Work the user ships unreviewed says so in the body.
 
 Paths, gates, lanes and board come from `.claude/funnel.config.json`, read through `kit`.
@@ -27,14 +27,14 @@ give every agent that path. No config: `kit config init`, then `kit config check
   on it. A handoff you write says what ran, with its command, and what did not.
 - Before creating an issue: `kit issues related "<title>" --files a.ts,b.ts --parent <epic>`.
   Two distinctive files in common is the same work. A new issue always gets a parent.
-- Never write a `model` into a dispatch: each agent declares its own.
+- Never write a `model` into a dispatch, except the one `kit review` prints.
 - A git step the environment refuses is tried, then reported with its error, and the change
   is still written with the Edit tool and gated.
 - Merge only when the user asks for it.
 
 ## 1. The lane
 
-`kit version 0.27.0` (when it says stale, tell the user before anything else), `kit doctor`, a
+`kit version 0.28.0` (when it says stale, tell the user before anything else), `kit doctor`, a
 clean `git status`, and whether the issue already has a branch. Then decide by what the change can break, never by its size:
 
 | What moves | Lane |
@@ -49,19 +49,23 @@ waiting for an answer.
 
 | | trivial | direct | risk |
 | --- | --- | --- | --- |
-| Spec | one line | shown | premise checked first, shown; **what is open, the user decides** |
+| Spec | one line | one line | premise checked first, shown; **what is open, the user decides** |
 | Tests | the ones it breaks | with the code | before the code, in a commit of their own |
-| Review rounds | 0 | 1 | 2 |
+| Review | none | one reader, and you check what it found | one reader, one verifier, 2 rounds |
 | Worktree, gates, draft pull request, board | yes | yes | yes |
 
 The trivial lane never creates an issue.
 
 ## 2. The spec
 
-**Direct**: 3 to 5 lines with what, why, the files, an acceptance a test can check, and the
-inputs likeliest to break it, a hostile one included. For a bug, the acceptance is the test
-that reproduces it. For a screen, on either lane, read `screen.md` now: the spec names the
-sibling screen, the components and the tokens.
+**Direct**: one line, the acceptance a test can check, said with the lane. Nothing else is
+written or shown before the code. For a bug it is the test that reproduces it. The tests cover
+the inputs likeliest to break it, a hostile one included. This lane is meant to be quick: read
+every file you need in one command, write the code with its tests in the next, and chain the
+gate, the commit and `kit review`.
+
+For a screen, on either lane, read `screen.md` now. On the risk lane the spec names the sibling
+screen, the components and the tokens.
 
 **Risk**: read `premise.md`, beside this file, and settle its questions in the code before
 the spec, even when the request arrives urgent, dictated or approved: approval settles what
@@ -107,8 +111,8 @@ merged yet adds `--from <branch or commit>`, and its reviews `--base <the same>`
 
 `kit gate implement_first_pass`. When a screen changed, on the direct and risk lanes,
 `kit screens --probe` opens it in a real browser: fix what this change caused, look at every
-shot it lists, use the screen once as `screen.md` says, and run it again until only what was
-already there is left. A `BLOCK` is one line in the report. Then commit by the repository's
+shot it lists, use the screen once as `screen.md` says (on the direct lane, while the reader
+reads), and run it again until only what was already there is left. A `BLOCK` is one line in the report. Then commit by the repository's
 convention: the review reads commits.
 
 ## 4. The review, on the direct and risk lanes
@@ -116,10 +120,12 @@ convention: the review reads commits.
 1. `kit review` prints the lane, the round and one dispatch; `kit review risk` passes on a
    lane you or the user decided. Send the dispatch as printed, with the request and the whole
    spec. Never tell a reviewer what not to report.
-2. Number every finding and send them all to one `task-funnel:funnel-verifier`, with the
-   worktree and the diff file. REAL is fixed. REFUTED is dropped. PRE-EXISTING is one line in
-   the pull request. REAL and SPEC-MANDATED goes to the user, because the spec is wrong.
-3. Fix every REAL finding in one pass, `kit gate implement_fix_round`, one commit.
+2. Settle every finding before any fix. **Direct**: reproduce each one yourself, with a test
+   that fails or one command; what does not reproduce is REFUTED. **Risk**: number them and
+   send them all to one `task-funnel:funnel-verifier`, with the worktree and the diff file.
+3. REAL is fixed. REFUTED is dropped. PRE-EXISTING is one line in the pull request. REAL and
+   SPEC-MANDATED goes to the user, because the spec is wrong. Fix in one pass,
+   `kit gate implement_fix_round`, one commit.
 4. **Risk lane only**: `kit review risk --since <the sha round 1 read>`, once, on the fix.
 
 `kit review` counts the rounds and refuses one past the lane's cap; only the user buys

@@ -106,13 +106,13 @@ names the keys nothing reads any more (`lenses`, whose documents belong in `revi
 
 | Agent | Lane | What it returns | Model | On Antigravity |
 | --- | --- | --- | --- | --- |
-| `funnel-reviewer` | direct, risk | the bugs in the change, each with an input and the wrong result | opus | pro |
-| `funnel-verifier` | direct, risk | REAL or REFUTED for every finding | sonnet | flash |
+| `funnel-reviewer` | direct, risk | the bugs in the change, each with an input and the wrong result | sonnet on direct, opus on risk | pro |
+| `funnel-verifier` | risk | REAL or REFUTED for every finding | sonnet | flash |
 
 The reviewer's model was measured: [evidence.md](evidence.md).
 
 Each agent's model is the alias in its own file, so a new release of a model is used
-the day it arrives. The skill never writes a model into a dispatch. Every agent declares its
+the day it arrives. The only model written into a dispatch is the one `kit review` prints on the direct lane. Every agent declares its
 `tools:`, because without the line it loads every tool schema the session has: 16,761 tokens in
 the reviewer's first request, against 5,834. Neither has an edit tool or can
 dispatch another agent: the session checks the premise and writes the spec, the tests
