@@ -1,6 +1,6 @@
 # task-funnel
 
-[![Version](https://img.shields.io/badge/Version-v0.26.2-blue.svg)](https://github.com/gabrielbsandim/task-funnel/releases)
+[![Version](https://img.shields.io/badge/Version-v0.27.0-blue.svg)](https://github.com/gabrielbsandim/task-funnel/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 **Give Claude Code or Antigravity a task. Get back a reviewed draft pull request.**
@@ -74,9 +74,11 @@ review better than a good request does: it makes that request every time, with t
   every hidden check too.
 - **It costs more than no process.** The harder test task cost US$ 0.66 in 2 minutes with plain Claude and
   US$ 1.67 in 6 minutes with the plugin.
-- **A good process document goes far.** Six lines in the repository's own guide also got 7 of 7 steps, for
-  US$ 1.00. What the plugin adds to that is every repository at once, the hooks that refuse
-  instead of advise, the premise rules, and a review that is checked.
+- **On small tasks, six lines in the repository's own guide did the same work for less.** Three tasks, three
+  runs each: both did every step in 9 of 9 runs and failed none of 183 hidden checks. The six lines cost
+  US$ 0.77 a task in 2 minutes, the plugin US$ 1.38 in 5. If your tasks are small, start with
+  [the six lines](docs/evidence.md#six-lines-against-the-plugin). What the plugin adds, and this test did not measure, is
+  hooks that refuse instead of advise, long and interrupted tasks, and one process for every repository.
 
 ## Install
 
