@@ -265,6 +265,15 @@ def conversation_id(raw_stdout):
         return None
 
 
+# All agy may see of this environment: who and where it runs, how it reaches the network,
+# and its own sign-in. A session's other tokens are not a third party's business.
+AGY_ENV = re.compile(
+    r"(HOME|PATH|USER|LOGNAME|SHELL|TERM|TZ|LANG|LANGUAGE|LC_\w+|TMPDIR|DISPLAY|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS"
+    r"|XDG_(\w+_(HOME|DIRS?)|SESSION_TYPE)|(?i:(https?|all|no)_proxy)|SSL_CERT_(FILE|DIR)|WSL_DISTRO_NAME|WSL_INTEROP"
+    r"|GEMINI_API_KEY|GOOGLE_(API_KEY|APPLICATION_CREDENTIALS|CLOUD_PROJECT|CLOUD_LOCATION)|AGY_\w+|ANTIGRAVITY_\w+)$"
+)
+
+
 def run_agy(agy_path, role, system_prompt, user_prompt, model, timeout, repo):
     read_only = role != "implement"
     chosen_model = model or os.environ.get("KIT_AGY_MODEL") or DEFAULT_AGY_MODEL
@@ -279,7 +288,7 @@ def run_agy(agy_path, role, system_prompt, user_prompt, model, timeout, repo):
     if read_only and not repo:
         instructions += "\nAnswer directly in one turn from the provided text, without calling tools."
 
-    child_env = os.environ.copy()
+    child_env = {name: value for name, value in os.environ.items() if AGY_ENV.match(name)}
     child_env["KIT_CONSULT_DISABLE_AGY"] = "1"
     if read_only:
         child_env["KIT_CONSULT_DISABLE_FIREWORKS"] = "1"

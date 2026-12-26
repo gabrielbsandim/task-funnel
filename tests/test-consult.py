@@ -190,18 +190,6 @@ def main():
                 f"rc={r.returncode} cap={cap_agy} out={r.stdout!r} err={r.stderr!r}",
             )
 
-        secrets = {"FIREWORKS_API_KEY": "x", "EXPO_TOKEN": "x", "DATABASE_URL": "x", "AWS_SECRET_ACCESS_KEY": "x",
-                   "GOOGLE_CLIENT_SECRET": "x", "CLAUDE_CODE_MESSAGING_TOKEN": "x", "XDG_SECRET": "x"}
-        needed = {"HTTPS_PROXY": "http://127.0.0.1:9", "LC_ALL": "C.UTF-8", "XDG_RUNTIME_DIR": "/run/user/1",
-                  "DBUS_SESSION_BUS_ADDRESS": "unix:path=/x", "GEMINI_API_KEY": "own"}
-        r = run(ask_agy, env=make_env({**secrets, **needed}, path_override=sys_path), cwd=target)
-        names = set(captured()[0]["env"])
-        check(
-            "agy receives none of the session's secrets, and what it needs to sign in and connect",
-            r.returncode == 0 and not names & set(secrets) and names >= set(needed) | {"HOME", "PATH"},
-            f"rc={r.returncode} env={sorted(names)} err={r.stderr!r}",
-        )
-
         r = run(
             [KIT, "consult", "ask", "--provider", "agy", "--role", "implement", "--prompt", "do task", "--log", log_path],
             env=make_env(path_override=sys_path), cwd=target,
@@ -218,6 +206,18 @@ def main():
         )
 
         ask_agy = [KIT, "consult", "ask", "--provider", "agy", "--role", "review", "--prompt", "check", "--no-log"]
+        secrets = {"FIREWORKS_API_KEY": "x", "EXPO_TOKEN": "x", "DATABASE_URL": "x", "AWS_SECRET_ACCESS_KEY": "x",
+                   "GOOGLE_CLIENT_SECRET": "x", "CLAUDE_CODE_MESSAGING_TOKEN": "x", "XDG_SECRET": "x"}
+        needed = {"HTTPS_PROXY": "http://127.0.0.1:9", "LC_ALL": "C.UTF-8", "XDG_RUNTIME_DIR": "/run/user/1",
+                  "DBUS_SESSION_BUS_ADDRESS": "unix:path=/x", "GEMINI_API_KEY": "own"}
+        r = run(ask_agy, env=make_env({**secrets, **needed}, path_override=sys_path), cwd=target)
+        names = set(captured()[0]["env"])
+        check(
+            "agy receives none of the session's secrets, and what it needs to sign in and connect",
+            r.returncode == 0 and not names & set(secrets) and names >= set(needed) | {"HOME", "PATH"},
+            f"rc={r.returncode} env={sorted(names)} err={r.stderr!r}",
+        )
+
         r = run(ask_agy + ["--model", "gemini-4-neon-low", "--no-repo"], env=make_env(path_override=sys_path), cwd=target)
         cap_agy, argv = captured()
         check(

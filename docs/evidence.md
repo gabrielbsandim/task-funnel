@@ -198,6 +198,19 @@ implement_fix_round` failed because the config did not name that stage, the comm
 never ran, and `kit gate ship` passed on the files on disk. `ship` now refuses tracked changes that are
 in no commit, and a missing fix stage runs the first pass (`tests/test-gate-ship.py`).
 
+## The two checks before a push
+
+**Migrations.** In three private repositories, 11 commits edited a migration that was already merged.
+`kit gate ship` was run on the state right before each: 6 of the 11 held a migration that fails on an empty
+database, and it names all 6, a syntax error among them. The other 5 applied, so it would not have stopped
+them. On the current state of 8 repositories, 587 migrations, it stops none. It takes 3 to 13 seconds, only
+when the branch touched a migration. A migration that fails only on a table with rows in it is not caught.
+
+**Secrets.** `gitleaks` over up to 300 of the last commits in each of 9 repositories gives 20 findings, and by file and name
+none is a leak: test values, seeds, a `localhost` example, the Firebase file every app ships. The rules behind
+those only warn, so the check would have stopped none of the 1,910 commits. A GitHub token planted in one commit
+and deleted in the next is stopped. There was no real leak to catch, so what it saves is not measured.
+
 ## The premise check, on the risk lane
 
 82 runs of a separate agent in two weeks cost US$ 169. In 30 of them the request or the draft was
@@ -283,8 +296,8 @@ had 24,059, so its last stages were lost in most long tasks. It is now one file 
 
 ## Context
 
-A compaction costs about US$ 0.30 once, and every turn after it reads a smaller prefix, so it
-pays for itself in about 8 turns at 120k tokens and 3 at 250k. `kit context` speaks at 120k and 300k.
+A compaction costs about US$ 0.38 once at the prices of Opus 5.6, and every turn after it reads a smaller
+prefix, so it pays for itself in about 24 turns at 120k tokens and 9 at 250k. `kit context` speaks at 120k and 300k.
 The end of a task is the moment to compact; the middle of one is not.
 
 ## Pull requests and reports

@@ -217,6 +217,10 @@ case "$cmd" in
       if command -v "$c" >/dev/null; then printf '%-8s %s\n' "$c" "$(command -v "$c")"
       else printf '%-8s not installed, only needed by its board adapter\n' "$c"; fi
     done
+    for c in gitleaks docker; do
+      if command -v "$c" >/dev/null; then printf '%-8s %s\n' "$c" "$(command -v "$c")"
+      else printf '%-8s not installed, so kit gate ship skips the check that needs it\n' "$c"; fi
+    done
     if command -v gh >/dev/null; then
       if gh auth status >/dev/null 2>&1; then
         scopes="$(gh auth status 2>&1 | sed -n 's/.*Token scopes: //p' | head -1)"

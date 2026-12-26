@@ -11,6 +11,8 @@ registered [hooks](#hooks). Those never touch the network, and only `wip` writes
 
 - **Runs on your machine:** `git`, `jq` and `python3`; the gate commands your
   `.claude/funnel.config.json` names, which are yours; `gh`, and `az` when the board is Azure DevOps.
+  Before a push, `gitleaks` when you have it, and `docker` when the branch touched a Prisma migration:
+  a throwaway Postgres with no network, from an image already on the machine.
 - **Sends, and where:** branches pushed to your repository's remote. Pull requests,
   comments, issue assignment and board moves go to GitHub through `gh`, with your own
   `gh` login. For a Jira board, `kit board` calls the `baseUrl` in
@@ -38,7 +40,8 @@ registered [hooks](#hooks). Those never touch the network, and only `wip` writes
   advisor runs inside the repository in read-only plan mode, so **any file in it can be
   read by Google's models, and it can search the web**. `--no-repo` limits it to the text
   of the prompt. The other provider is the Fireworks AI Anthropic-compatible endpoint
-  (`FIREWORKS_API_KEY` or `KIT_FIREWORKS_API_KEY`), which gets only that text. It writes
+  (`FIREWORKS_API_KEY` or `KIT_FIREWORKS_API_KEY`), which gets only that text. Of your environment `agy` receives only what it needs to run, connect
+  and sign in, never the session's other tokens. It writes
   optional local JSONL telemetry to `~/.claude/task-funnel/consult-telemetry.jsonl`
   (override with `--log` or disable with `--no-log`), and exits 3 cleanly when neither
   provider is configured.
@@ -83,7 +86,7 @@ names the keys nothing reads any more (`lenses`, whose documents belong in `revi
 | --- | --- |
 | `kit worktree add/rm/gc` | `add` creates the branch and worktree from the config, runs its setup and moves the issue to in progress. `--from <branch or commit>` stacks it on work not merged yet, and a second slice of one issue gets its own folder. `gc` removes only what it can prove is finished, and says why it kept the rest. |
 | `kit lane [file...]` | `risk` when a file matches `risk.paths`, with the match; `direct` otherwise. With no files it reads the branch's diff. |
-| `kit gate <stage>` | runs the stage's gates. `ship` refuses while a tracked file has uncommitted changes, before the gates or left by one of them, because the push would not send them, and names up to 10 forgotten new files. It also prints, without stopping, each line of the branch that switches a check off, lowers a coverage limit or drops a gate from the ship stage. A receipt keyed by the working tree's SHA means the same code is never checked twice, the pre-push hook included: `kit gate --verify ship >/dev/null 2>&1 && exit 0` at its top. `gateJobs` runs independent gates at once, `exclusive` keeps one alone, and `covers` names the gates another one proves. |
+| `kit gate <stage>` | runs the stage's gates. `ship` refuses while a tracked file has uncommitted changes, before the gates or left by one of them, because the push would not send them, and names up to 10 forgotten new files. It also prints, without stopping, each line of the branch that switches a check off, lowers a coverage limit or drops a gate from the ship stage. Then it scans every commit of the branch with `gitleaks`: a provider's key stops it, a line that only looks like one is named, and a value that is no secret goes in `.gitleaksignore`. When the branch touched a Prisma migration on PostgreSQL, it applies all of them to an empty database and stops if one of the branch's own fails; an edit to a migration already on the base is named. A receipt keyed by the working tree's SHA means the same code is never checked twice, the pre-push hook included: `kit gate --verify ship >/dev/null 2>&1 && exit 0` at its top. `gateJobs` runs independent gates at once, `exclusive` keeps one alone, and `covers` names the gates another one proves. |
 | `kit review` | the one review dispatch, with the diff in a file. It takes the lane from `risk.paths`, reads a stacked slice alone with `--base <its parent>`, counts one round per reviewed head, and exits 3 past the lane's cap; only `--reset-rounds` clears the count. Two pull requests once ran 21 and 25 rounds under a cap that was only written down. |
 | `kit screens` | the routes that reach a changed screen, by walking the import graph to the router entry. `--probe` brings the app up, opens them in a real browser at every viewport and prints what is measurably wrong, with screenshots; `--route /x` does that for one route. `--preflight` says whether the screens can be opened here. |
 | `kit design` | interface defects a static read catches in the lines the branch adds: gradient text, side tabs, bounce easing, tiny text, tight leading, wide tracking, a value a hair off a `ui.tokens` token, a missing `alt`, an outline removed with no `:focus-visible`, motion with no `prefers-reduced-motion`. `design-ignore: <rule> who decided: <evidence>` silences one rule, and an ignore without evidence is itself a finding. |
@@ -194,7 +197,8 @@ Eight are registered, each protecting a property the funnel depends on:
   sandbox or a `Read()` deny rule in your settings still applies on top.
 - **`protect-tests`** refuses three ways a green suite gets faked: adding a skip or focus
   marker to a test file, lowering or removing a coverage threshold in the runner's config,
-  and skipping the git hooks (`--no-verify`, `commit -n`, an emptied `core.hooksPath`). It
+  and skipping the git hooks (`--no-verify` on any command that runs one, `commit -n`, a `core.hooksPath` emptied or
+  unset, `HUSKY=0` or `LEFTHOOK=0` before a git command). It
   also blocks a force push without `--force-with-lease`, a `+ref` included. A deleted test
   is for the reviewer to see, and an edit made through the shell is not seen.
 - **`pr-body-gate`** refuses a `gh pr create` or `gh pr edit` whose body is over

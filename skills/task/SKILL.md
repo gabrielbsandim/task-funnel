@@ -34,7 +34,7 @@ give every agent that path. No config: `kit config init`, then `kit config check
 
 ## 1. The lane
 
-`kit version 0.28.0` (when it says stale, tell the user before anything else), `kit doctor`, a
+`kit version 0.29.0` (when it says stale, tell the user before anything else), `kit doctor`, a
 clean `git status`, and whether the issue already has a branch. Then decide by what the change can break, never by its size:
 
 | What moves | Lane |

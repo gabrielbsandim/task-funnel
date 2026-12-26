@@ -56,12 +56,22 @@ THRESHOLD_FILE = re.compile(
 # A worktree session writes `git -C <path> push`, so global options may sit before the verb.
 GIT = r"\bgit(?:\s+(?:-[Cc]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+"
 REST = r"\b[^;&|\n]*\s"
+HOOKED = r"(?:push|commit|merge|rebase|pull|am|cherry-pick|revert)"
 # `-n` skips the hook on a commit and is a dry run on a push. Only flags that take no
 # value may sit before it in a cluster, so `-mfinal` is a message.
 NO_VERIFY = re.compile(
-    GIT + r"(?:push|commit)" + REST + r"--no-verify\b"
+    GIT + HOOKED + REST + r"--no-veri(?:f|fy)?(?![\w-])"
     r"|" + GIT + r"commit" + REST + r"-[aeiopqsvz]*n[A-Za-z]*(?=\s|$)"
-    r"|\bgit\s[^;&|\n]*-c\s*core\.hooks[Pp]ath=\S*[^;&|\n]*\s(?:push|commit)\b"
+    r"|\bgit\s[^;&|\n]*-c\s*(?i:core\.hookspath)=\S*[^;&|\n]*\s" + HOOKED + r"\b"
+)
+# The same thing said once for every command after it. Only what a shell runs is read for
+# these: a Dockerfile or an install script may turn hooks off for good reason.
+HOOKS_OFF = re.compile(
+    r"^(?:\S*/)?(?:env\s+)?(?:\w+=\S*\s+)*(?:HUSKY|LEFTHOOK)=(?:0|false)\s+(?:\w+=\S*\s+)*git\s"
+    r"|^export\s[^\n]*\b(?:HUSKY|LEFTHOOK)=(?:0|false)\b"
+    r"|" + GIT + r"config\s[^\n]*(?:--unset(?:-all)?|\bunset)\s+(?i:core\.hookspath)\b"
+    r"|" + GIT + r"config\s[^\n]*(?i:core\.hookspath) (?![\d&]*[<>])(?!\S*(?:husky|hooks))",
+    re.MULTILINE,
 )
 FORCE_PUSH = re.compile(GIT + r"push" + REST + r"(?:--force(?![\w-])|-[nuvqd46]*f[A-Za-z]*(?=\s|$)|\+[\w@])")
 
@@ -113,9 +123,9 @@ def check(payload: dict) -> int:
 
     if tool == "Bash":
         cmd = executed(args.get("command") or "")
-        if NO_VERIFY.search(cmd):
+        if NO_VERIFY.search(cmd) or HOOKS_OFF.search(cmd):
             return block(
-                "Blocked: --no-verify. The pre-push hook runs the checks that keep the branch\n"
+                "Blocked: this skips the git hooks. The pre-push hook runs the checks that keep the branch\n"
                 "reviewable, and the fix for a red hook is the failing check. If the hook itself\n"
                 "is broken, say so and stop."
             )

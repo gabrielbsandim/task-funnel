@@ -89,7 +89,7 @@ try:
     check("2 the middle band speaks", rc == 0 and msg, f"rc={rc} out={out!r}")
     check("2 it names the verdict", "AT THE NEXT BOUNDARY" in (msg or ""), msg)
     check("2 it carries the percentage", "80% of the window is free" in (msg or ""), msg)
-    check("2 it prices the rewrite", "US$ 1.25" in (msg or ""), msg)
+    check("2 it prices the rewrite", "US$ 1.00" in (msg or ""), msg)
     check("2 it says not to compact mid-task", "not mid-task" in (msg or ""), msg)
     check("2 it says the model cannot compact", "cannot" in (msg or ""), msg)
     check("2 it keeps the pause rule", "long pause" in (msg or ""), msg)

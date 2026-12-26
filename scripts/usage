@@ -319,6 +319,7 @@ def load_prices(where):
         base = float(rate["in"])
         CTX.OVERRIDES[key] = {"in": base, "out": float(rate["out"]),
                               "cw": float(rate.get("cw", base * 1.25)),
+                              "cw1h": float(rate.get("cw1h", base * 2)),
                               "cr": float(rate.get("cr", base * 0.1))}
     return len(CTX.OVERRIDES)
 

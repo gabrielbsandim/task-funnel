@@ -135,7 +135,7 @@ with open(os.environ["FAKE_LOG"], "a") as fh:
 mode = os.environ.get("FAKE_LEAKS", "none")
 if mode == "broken":
     sys.exit("unknown flag")
-found = [] if mode == "none" else [{"RuleID": mode, "File": "src/pay.ts", "StartLine": 7,
+found = [] if mode == "none" else [{"RuleID": mode, "File": os.environ.get("FAKE_FILE", "src/pay.ts"), "StartLine": 7,
                                     "Commit": "abcdef1234567890", "Match": "sk_live_PLAINTEXT"}]
 with open(args[args.index("--report-path") + 1], "w") as fh:
     json.dump(found, fh)
@@ -214,6 +214,11 @@ with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as bin
     code, out, log = ship(root, bins, FAKE_LEAKS="generic-api-key")
     check("a word that only looks like a key is named, and ships",
           code == 0 and "generic-api-key in src/pay.ts:7" in out and "PLAINTEXT" not in out, (code, out))
+    for rule, path, want in (("curl-auth-header", "README.md", 0), ("gcp-api-key", "app/google-services.json", 0),
+                             ("gcp-api-key", "src/maps.ts", 1), ("private-key", "google-services.json", 1)):
+        code, out, log = ship(root, bins, FAKE_LEAKS=rule, FAKE_FILE=path)
+        check("%s in %s %s" % (rule, path, "stops" if want else "is named, and ships"),
+              code == want and "%s in %s:7" % (rule, path) in out, (code, out))
     code, out, log = ship(root, bins, FAKE_LEAKS="broken")
     check("a scan that did not run says so, and ships", code == 0 and "secret scan" in out and "did not run" in out,
           (code, out))
