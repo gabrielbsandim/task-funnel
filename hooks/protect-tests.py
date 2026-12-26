@@ -68,7 +68,8 @@ NO_VERIFY = re.compile(
 SWITCHED_OFF = re.compile(r"(?:HUSKY|LEFTHOOK)=(?:0|false)")
 READS = {"--get", "--get-all", "--get-regexp", "get", "--list", "-l", "list"}
 UNSETS = {"--unset", "--unset-all", "unset"}
-HOOKS_FOLDER = re.compile(r"(?:^|/)\.?(?:husky|hooks|git-?hooks)(?:/|$)")
+HOOKS_FOLDER = re.compile(r"husky|hook|^\$", re.IGNORECASE)
+NO_HOOKS = re.compile(r"^/(?:tmp|dev)(?:/|$)|(?:no|empty|fake|disabled|without)[-_.]?(?:git)?[-_.]?hooks?\b", re.IGNORECASE)
 FORCE_PUSH = re.compile(GIT + r"push" + REST + r"(?:--force(?![\w-])|-[nuvqd46]*f[A-Za-z]*(?=\s|$)|\+[\w@])")
 
 
@@ -82,7 +83,7 @@ def clears_hooks_path(args: list, emptied: bool) -> bool:
     values = [word for word in args[key + 1:] if not word.startswith("-")]
     if not values or re.match(r"[\d&]*[<>]", values[0]):
         return emptied
-    return not HOOKS_FOLDER.search(values[0])
+    return bool(NO_HOOKS.search(values[0])) or not HOOKS_FOLDER.search(values[0])
 
 
 def turns_hooks_off(cmd: str) -> bool:

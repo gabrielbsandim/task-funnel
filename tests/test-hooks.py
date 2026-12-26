@@ -269,6 +269,11 @@ with tempfile.TemporaryDirectory() as tmp:
         ("hooks path read", bash("git config core.hooksPath"), PASS),
         ("hooks path read with its origin", bash("git config --get core.hooksPath --show-origin"), PASS),
         ("hooks path read the new way", bash("git config get core.hooksPath"), PASS),
+        *((f"hooks path installed as {name}", bash(f"git config core.hooksPath {name}"), PASS)
+          for name in ("git_hooks", ".git_hooks", "tools/dev-hooks", "commit-hooks", ".husky/_",
+                       "$(git rev-parse --show-toplevel)/.githooks")),
+        *((f"hooks path moved to {name}", bash(f"git config core.hooksPath {name}"), BLOCK)
+          for name in ("/tmp/hooks", "empty-hooks", ".nohooks")),
         ("hooks path installed for everyone", bash("git config --global core.hooksPath ~/.config/git/hooks"), PASS),
         ("a search for the setting", bash("git grep config core.hooksPath src"), PASS),
         ("hooks path read, and then more", bash("git config --get core.hooksPath 2>/dev/null; ls /tmp"), PASS),

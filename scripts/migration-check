@@ -100,7 +100,7 @@ def apply(folder, names, using):
         said = re.search(r"ERROR:\s+(.*)", done.stderr.decode(errors="replace"))
         return failed and names[int(failed.group(1))], said.group(1) if said else ""
     finally:
-        docker("rm", "-f", box)
+        docker("rm", "-f", "-v", box)
 
 
 def check(folder, touched, base):
