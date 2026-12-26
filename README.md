@@ -5,7 +5,8 @@
 
 **Give Claude Code a task. Get back a reviewed draft pull request. Nothing merges without you.**
 
-<!-- demo -->
+![A recorded run: one task becomes a branch, passes the checks, opens the screen in a browser, gets a review whose finding is reproduced and fixed, and ends as a draft pull request waiting for a person](docs/demo.gif)
+
 | | |
 | :--- | :--- |
 | **9 of 9** | runs went through all seven steps, from the branch to the draft and the card on the board. Claude alone, asked the same way, did four |
