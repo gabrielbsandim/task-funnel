@@ -48,8 +48,9 @@ repository, commit nothing, push nothing: whoever runs this is looking, not deli
 
    When the tool names a slow test it did not run, read that test before answering: a piece it covers is
    fine as it is. When it says the tests stay green with the whole file broken, no test that ran reads that
-   file: give one answer for the file, not one per piece. The type check settles only plain wiring, a required value handed on by name. It keeps
-   other code from vanishing, not from being wrong: ask what a wrong version that still compiles would do.
+   file: give one answer for the file, not one per piece. The type check settles only plain wiring, a
+   required value handed on by name. It keeps other code from vanishing, not from being wrong: ask what a
+   wrong version that still compiles would do.
 
    Removed code comes in a list apart. Search for who still used it, and mention only what somebody did.
 

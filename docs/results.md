@@ -51,6 +51,17 @@ paragraph measured above, one run each. Part of it is a newer model. On the same
 `/code-review` and with asking Claude for a review in one sentence (24). So the plugin does not
 review better than a good request does: it makes that request every time, with the spec, and checks the answer.
 
+## What no test notices
+
+48 past commits of four private projects, each piece undone by itself and the tests run again. Claude read what was listed.
+
+| Pieces undone | Every test still green | A test is missing | Not needed | Fine as it is | False alarm |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 333 | 49 | 20 | 4 | 22 | 3 |
+
+Median 90 seconds a commit, 6 minutes the longest. Of the 9 serious ones, 8 were proven with a test that fails without the
+piece, and one was not. The final version was run again on 20 of the 48, with the same lists. What is not listed is not proven safe.
+
 ## What it does not do
 
 - **Safer code than Claude alone: not proven.** On 38 tasks of the SusVibes security benchmark, version
