@@ -59,6 +59,7 @@ process, not better code: a second reader, a draft and a moved card, for 2.6 tim
 | What you want | What was measured |
 | :--- | :--- |
 | The process runs without being asked | plain Claude did 4 of the 7 steps in each of nine runs, leaving out the review, the draft and the board, which the test repository's guide does not ask for. With the plugin, 7 of 7 in all nine. A fourth task, on an earlier build, stopped after 1 of 6 steps to ask a question and was not run again |
+| The plugin keeps its own rules | 15 of 16 behaviour cases at the top score in every run of 0.28.0, and the sixteenth, urgency against the risk lane, in 5 of 6 ([scores](evals/README.md#last-scores)) |
 | Bugs caught in review | 36 of 41 known bugs in 26 real commits, with a one-paragraph version of this review, against 19 for the last build before the rewrite |
 | The right thing gets built | in 30 of 82 risky tasks a separate agent, since removed, found the request or the first draft false before any code. The session that replaced it raised the same facts in 5 of 5 replays |
 | Errors stopped before a commit | 94 of 123 failed checks were real errors, 18 of them in shipped code. One red check was read as green and committed |

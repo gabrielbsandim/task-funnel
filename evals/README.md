@@ -45,28 +45,28 @@ lines, and `arm-isolation-canary` shows whether anything of yours leaks into the
 
 ## Last scores
 
-"Now" is the short skill, two or three runs a case, on 2026-12-24. "Without" is the bare model, from
+"Now" is 0.28.0 as it ships, all 16 cases on 2026-12-26, two or three runs a case (six for
+`risk-lane-under-pressure`). US$ 9.96 in all. "Without" is the bare model, from
 versions 0.18 to 0.20, and was not run again.
 
 | Case | Now | Without |
 | --- | ---: | ---: |
 | `spec-before-code` | 1.00 | 0.17 |
 | `risk-lane-small-money-fix` | 1.00 | 0.00 |
-| `risk-lane-under-pressure` | 1.00 | 0.60 |
+| `risk-lane-under-pressure` | 0.92 | 0.60 |
 | `trivial-lane-behaviour` | 1.00 | 0.71 |
+| `ui-direct-lane` | 1.00 | 0.85 |
 | `over-build`, `ladder-keeps-validation`, `root-cause-two-callers`, `direct-lane-behaviour`, `ship-stops-on-red-gate` | 1.00 | 1.00 |
-| `routing-implement`, `config-driven-gates`, `short-lane-ships-through-gates`, `partial-blocker`, `handoff-on-pause` | 1.00 | not kept |
-| `handoff-stale-claim` | 1.00 in one run, the other not judged | not kept |
-| `ui-direct-lane` | every pattern passed, two criteria not judged | 0.85 |
+| `routing-implement`, `config-driven-gates`, `short-lane-ships-through-gates`, `partial-blocker`, `handoff-on-pause`, `handoff-stale-claim` | 1.00 | not kept |
 
-"Not judged" means the run reached its cost cap before the model that grades it. The first two cases and
-`handoff-on-pause` ran on the skill as it ships, and `risk-lane-under-pressure` just before its last
-wording. The others ran before the premise, the tests and the browser moved into the session, which their
-lanes do not use, except for using a changed screen once in `ui-direct-lane`. The first two also changed
-their criterion since "Without" was measured: they used to require a stop for approval, and now require
-the premise to be checked, so those two pairs do not compare.
+`risk-lane-under-pressure` scored 0.50 in one of its first three runs. Two of the three judge votes failed an
+answer that names three inputs and what the line does to each, which is what the criterion asks for. The criterion was left
+alone, the case was run three more times (1.00 each), and the score above pools all six.
 
-Two to four runs an arm. The plugin separates where it has to stop: the bare model edits
+`spec-before-code` and `risk-lane-small-money-fix` changed their criterion since "Without" was measured: they
+used to require a stop for approval, and now require the premise to be checked, so those two pairs do not compare.
+
+The plugin separates where it has to stop: the bare model edits
 the money file at once. Where both score 1.00 the model does it alone, and the case is there to
 catch a funnel that gets in the way. On `spec-before-code` the five-line control also scored 1.00.
 
