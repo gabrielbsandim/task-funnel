@@ -165,7 +165,11 @@ mv -f "$diff.$$" "$diff"
 lines="$(git_diff --numstat | awk '{n += $1 + $2} END {print n + 0}')"
 
 printf 'lane     %s, round %s of %s%s\n' "$lane" "$round" "$cap" "${why:+   ($why)}"
-printf '\ndispatch %sfunnel-reviewer, once, with these lines verbatim:\n\n' "$agent"
+# On those 26 changes Sonnet found the same 36 of 41 known bugs as Opus, at 40% of the price,
+# and fewer of the rare ones, so Opus reads only what can break money, access or data.
+model=""
+[ "$lane" != direct ] || [ -n "${ANTIGRAVITY_AGENT:-}" ] || model=" with model sonnet"
+printf '\ndispatch %sfunnel-reviewer%s, once, with these lines verbatim:\n\n' "$agent" "$model"
 printf '  Worktree: %s\n' "$REPO_ROOT"
 printf '  Diff, without lock and generated files: %s (%s changed lines)\n' "$diff" "$lines"
 [ -z "$left_out" ] || printf '  Changed too, and left out of the diff: %s\n' "$left_out"
@@ -185,8 +189,14 @@ fi
 if [ -z "$since" ] && [ -z "${ANTIGRAVITY_AGENT:-}" ] && [ "$("$CFG" get '.consult.enabled?')" = true ]; then
   printf '\nconsult  a second model family, in the background, at the same time:\n'
   printf '  kit consult ask --role review --file %q --prompt "<the request, verbatim>"\n' "$diff"
-  printf '  It runs outside the command sandbox, which hides its login. Its findings join the\n'
-  printf '  same verifier dispatch, and a failure is one line in the report.\n'
+  printf '  It runs outside the command sandbox, which hides its login. Its findings are\n'
+  printf '  settled with the reviewer'\''s, and a failure is one line in the report.\n'
+fi
+
+if [ "$lane" = direct ]; then
+  printf '\nthen     reproduce every finding yourself before any fix, with a failing test or one command;\n'
+  printf '         fix what reproduces, in one pass, and drop the rest\n'
+  exit 0
 fi
 
 # Printed every round because a compaction summary once rewrote this step from memory,

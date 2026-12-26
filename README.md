@@ -1,6 +1,6 @@
 # task-funnel
 
-[![Version](https://img.shields.io/badge/Version-v0.27.0-blue.svg)](https://github.com/gabrielbsandim/task-funnel/releases)
+[![Version](https://img.shields.io/badge/Version-v0.28.0-blue.svg)](https://github.com/gabrielbsandim/task-funnel/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 **Give Claude Code or Antigravity a task. Get back a reviewed draft pull request.**
@@ -22,9 +22,9 @@ own dangerous paths, and a match always wins.
 | | trivial | direct | risk |
 | :--- | :--- | :--- | :--- |
 | For | a copy string, a config value | behaviour: most features and fixes | money, permissions, tenancy, stored data, shared contracts |
-| Spec | one line | 3 to 5 lines, shown | the premise is checked in the code, the spec is shown, and it stops only for a decision that is yours |
+| Spec | one line | one line | the premise is checked in the code, the spec is shown, and it stops only for a decision that is yours |
 | Tests | the ones it breaks | with the code | written and committed before the code |
-| Review | none | one reader, then a verifier | the same, plus a second look at the fix |
+| Review | none | one reader, and the session reproduces each finding | one stronger reader, a verifier, and a second look at the fix |
 | A changed screen | | opened in a browser, measured and used once | the same |
 
 Three things hold:
@@ -32,8 +32,8 @@ Three things hold:
 - **Checks run through one door.** `kit gate` runs your commands and writes a receipt for that exact
   tree, so the same code is never checked twice, and a turn that
   used the edit tools on code and ran no check is stopped.
-- **A finding must survive.** Where there is a review, a second agent tries to refute every review finding against
-  the code. Only what it confirms is fixed. How often that second agent is right was not measured.
+- **A finding must survive.** A review finding is reproduced before it is fixed: by the session on the direct
+  lane, by a second agent that tries to refute it on the risk lane. How often that agent is right was not measured.
 - **Nothing is merged unless you ask.** The task ends in a draft pull request.
 
 ## Does it work?

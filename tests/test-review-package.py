@@ -96,7 +96,7 @@ try:
     code, out, err = plan(root)
     diff = diff_of(out)
     check("2 the plan runs", code == 0, out + err)
-    check("2 it dispatches one reviewer", out.count("dispatch task-funnel:funnel-reviewer, once") == 1, out)
+    check("2 it dispatches one reviewer", out.count("dispatch task-funnel:funnel-reviewer") == 1, out)
     check("2 the diff holds the change", "+export const a = 2" in diff, diff[:400])
     check("2 a name that only ends like a lock file stays", "kept" in diff, diff[:400])
     check("2 lock, generated and marked files are out",
@@ -106,8 +106,9 @@ try:
     check("2 the count is of changed lines, not of headers", "(5 changed lines)" in out, out)
     check("2 the request and the whole spec go with it", "the request as the user wrote it and the whole spec" in out, out)
     check("2 the review guide travels as an absolute path", os.path.join(root, "docs/review.md") in out, out)
-    check("2 every finding goes to one verifier, and that is said last",
-          "task-funnel:funnel-verifier" in " ".join(out.strip().splitlines()[-2:]), out)
+    check("2 the direct lane reads on Sonnet and has no verifier",
+          "funnel-reviewer with model sonnet, once" in out and "funnel-verifier" not in out
+          and "reproduce every finding yourself" in " ".join(out.strip().splitlines()[-2:]), out)
 
     # 3. The lane: read from risk.paths, before any code exists too, and raised by hand.
     check("3 a plain diff is the direct lane", "lane     direct, round 1 of 1" in out, out)
@@ -127,6 +128,8 @@ try:
           out + err)
     code, out, err = plan(root, "risk", "--since", first)
     check("4 the risk lane allows the second", code == 0 and "lane     risk, round 2 of 2" in out, out + err)
+    check("4 on the agent's own model, with every finding sent to one verifier, and that is said last",
+          "funnel-reviewer, once" in out and "task-funnel:funnel-verifier" in " ".join(out.strip().splitlines()[-2:]), out)
     fix = diff_of(out)
     check("4 a fix round holds the fix alone", "+export const a = 3" in fix and "block.json" not in fix, fix[:400])
     check("4 and says so", f"fix alone, {first[:8]}..{second[:8]}" in out, out)

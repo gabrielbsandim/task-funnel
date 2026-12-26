@@ -37,7 +37,8 @@ The shape that stayed, on the current models:
 | Sonnet 5.6 | 36 | 55 | 61 | 0.52 | 1.2 |
 
 The rule was written before the run: Sonnet if it came within 3 bugs of Opus on the wide pool.
-It came within 9, so the reviewer runs on Opus. A second Claude reader would have
+It came within 9, so the reviewer runs on Opus where a change can break money, access or data. On the
+direct lane it runs on Sonnet since 0.28.0: the same 36 known bugs, at 40% of the price. A second Claude reader would have
 added 6 serious bugs, under the 8 the rule asked for, so there is one reader. About one new claim in five
 was refuted (20% and 25%), which is why a verifier stands between a finding and a fix.
 
@@ -244,7 +245,7 @@ US$ 2.30 for a scoped one.
 ## The size of the skill
 
 After a compaction Claude Code attaches each skill again, cut at 20,000 characters. The skill
-had 24,059, so its last stages were lost in most long tasks. It is now one file under 9,500, and
+had 24,059, so its last stages were lost in most long tasks. It is now one file under 10,000, and
 `tests/test-skill-contract.py` fails above 18,500.
 
 ## Context
