@@ -1,0 +1,11 @@
+[extend]
+useDefault = true
+
+# Tests are full of made-up tokens. Only the generic rule skips them: a key with a known
+# format (AWS, GitHub, Stripe) still fails there.
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "made-up tokens in tests"
+paths = ['''\.(test|spec)\.tsx?$''', '''(^|/)tests?/''']
