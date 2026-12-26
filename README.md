@@ -56,7 +56,7 @@ own dangerous paths, and a match always wins.
 | A changed screen | | opened in a browser, measured and used once | the same |
 
 - **Checks run through one door.** `kit gate` runs your commands and writes a receipt for that exact
-  tree. A turn that edited code and ran no check is stopped.
+  tree. A turn that used the edit tools on code and ran no check is stopped.
 - **A finding must survive.** It is reproduced before it is fixed, by the session or, on the risk lane, by a
   second agent that tries to refute it.
 - **Nothing is merged unless you ask.** The task ends in a draft pull request.

@@ -25,6 +25,21 @@ jobs:
             claude plugin validate "$target" --strict
           done
 
+  # The bash macOS ships is 3.2, where one newer builtin once stopped every review.
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: The review and the config on the bash macOS ships
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/bin" && ln -s /bin/bash "$RUNNER_TEMP/bin/bash"
+          export PATH="$RUNNER_TEMP/bin:$PATH"
+          bash --version | head -1
+          python3 tests/test-review-package.py
+          python3 tests/test-funnel-config.py
+
   scripts:
     runs-on: ubuntu-latest
     steps:

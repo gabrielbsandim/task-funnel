@@ -8,7 +8,8 @@ allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}/scripts/kit" review --here *) Bash("$
 Review the work on this branch and report only the bugs that reproduce. Change no file of the
 repository, commit nothing, push nothing: whoever runs this is looking, not delivering.
 
-1. Run this. Add the commit after it when the user named one: "$ARGUMENTS".
+1. Run this. When the user named a commit, add it as one more argument, in single quotes and exactly as
+   written, because a branch name may hold characters the shell acts on: $ARGUMENTS
 
    ```
    "${CLAUDE_PLUGIN_ROOT}/scripts/kit" review --here
