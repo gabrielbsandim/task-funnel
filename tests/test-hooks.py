@@ -381,6 +381,40 @@ with tempfile.TemporaryDirectory() as tmp:
         check(f"pr-body-gate: {name}", run("pr-body-gate.py", payload), want)
 
 # ------------------------------------------------------- non-object payloads
+# A text the hook cannot see passes, and says that nothing measured it. A variable the same
+# command assigns, and a file read with cat, are not such a text.
+print("\n== pr-body-gate, a text behind the shell")
+with tempfile.TemporaryDirectory() as tmp:
+    prose = "Uma frase inteira que conta algo sobre a mudanca. " * 60
+    with open(os.path.join(tmp, "long.md"), "w", encoding="utf8") as fh:
+        fh.write(prose)
+    with open(os.path.join(tmp, "short.md"), "w", encoding="utf8") as fh:
+        fh.write("O botao passa a dizer Salvar.")
+
+    def told(cmd):
+        done = subprocess.run([sys.executable, os.path.join(ROOT, "hooks", "guards.py")], capture_output=True, text=True,
+                              input=json.dumps({**bash(cmd), "hook_event_name": "PreToolUse", "cwd": tmp}))
+        return done.returncode, "was not checked" in done.stdout
+
+    for name, cmd, want in [
+        ("a variable of the same command", f"BODY='{prose}'; gh pr create --body \"$BODY\"", (BLOCK, False)),
+        ("a file behind a variable", 'F=long.md; gh pr create --body-file "$F"', (BLOCK, False)),
+        ("a file read with cat", 'gh pr create --body "$(cat long.md)"', (BLOCK, False)),
+        ("a heredoc", f"gh pr create --body \"$(cat <<'EOF'\n{prose}\nEOF\n)\"", (BLOCK, False)),
+        ("a variable through the API", f"B='{prose}'; gh api repos/o/r/pulls/5 -X PATCH -f body=\"$B\"", (BLOCK, False)),
+        ("a short file read with cat", 'gh pr create --body "$(cat short.md)"', (PASS, False)),
+        ("a variable from somewhere else", 'gh pr create --body "$BODY"', (PASS, True)),
+        ("a variable that names itself", 'A="$A"; gh pr create --body "$A"', (PASS, True)),
+        ("the output of a program", 'gh pr create --body "$(./describe.sh)"', (PASS, True)),
+        ("a file this command writes", "echo x > new.md && gh pr create --body-file new.md", (PASS, True)),
+        ("an API body from stdin", "jq -n '{}' | gh api repos/o/r/pulls/5 -X PATCH --input -", (PASS, True)),
+        ("a comment from a variable", 'gh pr comment 5 --body "$NOTE"', (PASS, True)),
+        ("no body at all", "gh pr create --fill", (PASS, False)),
+        ("a title only", "gh api repos/o/r/pulls/5 -X PATCH -f title=x", (PASS, False)),
+        ("a text that mentions a variable", "gh pr create --body 'Reads $HOME now.'", (PASS, False)),
+    ]:
+        check(f"pr-body-gate: {name}", told(cmd), want)
+
 # Valid JSON that is not an object is still not an event. Every hook that reads
 # stdin, whether hooks.json or kit-hook.sh runs it, must treat it like unparseable
 # stdin: exit 0 and say nothing, never a traceback.

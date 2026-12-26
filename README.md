@@ -1,6 +1,6 @@
 # task-funnel
 
-[![Version](https://img.shields.io/badge/Version-v0.26.2-blue.svg)](https://github.com/gabrielbsandim/task-funnel/releases)
+[![Version](https://img.shields.io/badge/Version-v0.27.0-blue.svg)](https://github.com/gabrielbsandim/task-funnel/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 **Give Claude Code or Antigravity a task. Get back a reviewed draft pull request.**

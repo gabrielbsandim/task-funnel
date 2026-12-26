@@ -28,6 +28,10 @@ a top-level pull request comment is refused outright unless the command carries
 text, and a comment is where the overflow went the moment the body was measured.
 Budgets come from the repo config's `prBody`, and the environment still wins.
 
+A body held in a shell variable, or read with `$(cat file)`, is resolved when the same
+command assigns it. What still cannot be read is let through with a notice, because a
+limit skipped in silence reads as a limit that passed.
+
 Exit 2 blocks and returns stderr to the model as a correction.
 """
 
@@ -57,6 +61,8 @@ SEPARATORS = {"|", "||", "&&", ";", "&"}
 # gh api flags that take a value, so the value is not read as the endpoint.
 VALUED = {"-H", "--header", "-q", "--jq", "-t", "--template", "-p", "--preview",
           "--hostname", "--cache"}
+# A body the command carries and this hook cannot see, as opposed to no body at all.
+UNREAD = object()
 DEFAULTS = {"max": 2000, "sectionMax": 600, "commentMax": 1000}
 
 
@@ -82,13 +88,36 @@ def read(path, cwd=None):
         return None
 
 
-def body_from(cmd, cwd):
-    """(text, where) for the body a `gh pr` command would post, or (None, None).
+SHELL_VALUE = re.compile(r"^\$(?:\{(\w+)\}|(\w+))$")
+CAT = re.compile(r"^\$\(\s*(?:cat\s+|<\s*)(?!<)(['\"]?)([^'\"\s|;&<>()]+)\1\s*\)$")
+HEREDOC = re.compile(r"^\$\(\s*cat\s*<<-?\s*(['\"]?)(\w+)\1[^\n]*\n(.*)\n\s*\2\s*\)$", re.DOTALL)
 
-    Returns None wherever the answer is not certain, which includes a body file
-    that is not on disk: the funnel writes it before calling, so a missing path
-    means this is not the shape being guarded.
-    """
+
+def resolve(text, tokens, cwd, seen=()):
+    """(value, readable) of a word the shell expands. Only a whole word that is one
+    variable or one `cat` is followed: part of a text being a variable does not hide it."""
+    word = (text or "").strip()
+    variable = SHELL_VALUE.match(word)
+    if variable:
+        key = variable.group(1) or variable.group(2)
+        given = [t.split("=", 1)[1].rstrip(";") for t in tokens if t.startswith(key + "=")]
+        if not given or key in seen:
+            return text, False
+        return resolve(given[-1], tokens, cwd, (*seen, key))
+    heredoc = HEREDOC.match(word)
+    if heredoc:
+        return heredoc.group(3), True
+    source = CAT.match(word)
+    if source:
+        path, known = resolve(source.group(2), tokens, cwd, seen)
+        content = read(os.path.expanduser(path), cwd) if known else None
+        return (text, False) if content is None else (content, True)
+    return text, not (word.startswith("$(") and word.endswith(")") or word.startswith("`") and word.endswith("`"))
+
+
+def body_from(cmd, cwd):
+    """(text, where) for the body a `gh pr` command would post. (None, where) is a body
+    that is there and cannot be read; (None, None) is a command that carries none."""
     try:
         tokens = shlex.split(cmd, comments=False)
     except ValueError:
@@ -96,21 +125,29 @@ def body_from(cmd, cwd):
     for index, token in enumerate(tokens):
         nxt = tokens[index + 1] if index + 1 < len(tokens) else None
         if token in ("--body-file", "-F") and nxt:
-            text = read(nxt, cwd)
-            return (text, nxt) if text is not None else (None, None)
+            return body_file(nxt, tokens, cwd)
         if token.startswith("--body-file="):
-            path = token.split("=", 1)[1]
-            text = read(path, cwd)
-            return (text, path) if text is not None else (None, None)
+            return body_file(token.split("=", 1)[1], tokens, cwd)
         if token in ("--body", "-b") and nxt is not None:
-            return nxt, "--body"
+            return inline(nxt, tokens, cwd, "--body")
         if token.startswith("--body="):
-            return token.split("=", 1)[1], "--body"
+            return inline(token.split("=", 1)[1], tokens, cwd, "--body")
     return None, None
 
 
+def inline(text, tokens, cwd, where):
+    value, readable = resolve(text, tokens, cwd)
+    return (value if readable else None), where
+
+
+def body_file(path, tokens, cwd):
+    name, readable = resolve(path, tokens, cwd)
+    return (read(name, cwd) if readable else None), path
+
+
 def api_request(cmd, cwd):
-    """(endpoint, method, body) for a `gh api` call, body None when it cannot be read."""
+    """(endpoint, method, body) for a `gh api` call: None with no body, UNREAD when it
+    is there and cannot be read."""
     try:
         tokens = shlex.split(cmd, comments=False)
     except ValueError:
@@ -132,7 +169,8 @@ def api_request(cmd, cwd):
             continue
         if token in ("-f", "--raw-field", "-F", "--field") and "=" in nxt:
             key, value = nxt.split("=", 1)
-            fields[key] = read(value[1:], cwd) if token in ("-F", "--field") and value.startswith("@") else value
+            from_file = token in ("-F", "--field") and value.startswith("@")
+            fields[key] = body_file(value[1:], tokens, cwd)[0] if from_file else inline(value, tokens, cwd, key)[0]
             index += 1
             continue
         if token == "--input":
@@ -146,7 +184,8 @@ def api_request(cmd, cwd):
     body = fields.get("body")
     if body is None and source:
         body = json_body(source, cwd)
-    return endpoint, method or ("POST" if fields or source else "GET"), body
+    unread = body is None and ("body" in fields or source is not None and read(source, cwd) is None)
+    return endpoint, method or ("POST" if fields or source else "GET"), UNREAD if unread else body
 
 
 def json_body(path, cwd):
@@ -175,10 +214,13 @@ def classify(payload):
     run = executed(cmd)
     if CREATE.search(run):
         text, where = body_from(cmd, cwd)
-        return ("body", text, where, False) if text is not None else None
+        if where is None:
+            return None
+        return "body", UNREAD if text is None else text, where, False
     if COMMENT.search(run):
         text, where = body_from(cmd, cwd)
-        return ("comment", text, where or "gh comment", bool(PR_COMMENT.search(run)))
+        unread = text is None and where is not None
+        return "comment", UNREAD if unread else text, where or "gh comment", bool(PR_COMMENT.search(run))
     if not API.search(run):
         return None
     endpoint, method, text = api_request(cmd, cwd)
@@ -217,6 +259,17 @@ def budget(config, kind):
     return pick("KIT_PR_BODY_MAX", "max"), pick("KIT_PR_BODY_SECTION_MAX", "sectionMax")
 
 
+def notice(payload, kind, where):
+    """Told to the model, which can still check the length. Antigravity takes one JSON
+    answer per call and it is not this one."""
+    if payload.get("_antigravity"):
+        return
+    noun = "pull request body" if kind == "body" else "comment"
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": (
+        f"The length limit of this {noun} was not checked: its text ({where}) cannot be read before the command "
+        "runs. Write it to a file in a command of its own and check it with `kit pr-body <file>`.")}}))
+
+
 def check(payload: dict) -> int:
     """The guard itself, over an already-parsed payload. See hooks/guards.py."""
     found = classify(payload)
@@ -233,6 +286,9 @@ def check(payload: dict) -> int:
             f"prefix the command with {REPLY_MARK} and run it again.\n")
         return 2
     if text is None:
+        return 0
+    if text is UNREAD:
+        notice(payload, kind, where)
         return 0
     try:
         pr_body = load_pr_body()

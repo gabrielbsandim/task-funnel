@@ -83,4 +83,46 @@ with tempfile.TemporaryDirectory() as root:
     code, out = gate(root, "ship")
     check("and passes once that is committed", code == 0, (code, out))
 
+
+# A branch can loosen the checks that judge it. Said once, in the ship output, and never a block.
+CI = "jobs:\n  a:\n    steps:\n      - run: npm test\n"
+COVERAGE = "export default {\n  lines: 95,\n}\n"
+LINT = "export default [{ rules: { 'no-eval': 'error' } }]\n"
+FUNNEL = {"base": "main", "gates": {"test": {"cmd": "true"}, "types": {"cmd": "true"}},
+          "stages": {"ship": ["test", "types"]}}
+CASES = [
+    ("a step allowed to fail", {".github/workflows/ci.yml": CI + "        continue-on-error: true\n"}, "continue-on-error"),
+    ("a command that always passes", {".github/workflows/ci.yml": CI.replace("npm test", "npm test || true")}, "|| true"),
+    ("a lint rule turned off", {"eslint.config.mjs": LINT.replace("'error'", "'off'")}, "no-eval"),
+    ("a lower coverage limit", {"vitest.config.ts": COVERAGE.replace("95", "80")}, "lines: 80"),
+    ("strict types turned off", {"tsconfig.json": '{"compilerOptions": {\n"strict": false\n}}\n'}, "strict"),
+    ("a gate the ship stage lost", {".claude/funnel.config.json": json.dumps({**FUNNEL, "stages": {"ship": ["test"]}})}, "no longer runs types"),
+    ("a higher coverage limit", {"vitest.config.ts": COVERAGE.replace("95", "97")}, None),
+    ("a new CI step", {".github/workflows/ci.yml": CI + "      - run: npm run lint\n"}, None),
+    ("a comment about it", {".github/workflows/ci.yml": CI + "      # never continue-on-error: true\n"}, None),
+    ("a line that only moved", {"moved.txt": "x\n", "eslint.config.mjs": LINT.replace("}]", "}]\n// end")}, None),
+    ("the same words in the app", {"src/form.ts": "const strict = { strict: false, mode: 'off' }\n"}, None),
+    ("a new gate", {".claude/funnel.config.json": json.dumps({**FUNNEL, "gates": {**FUNNEL["gates"], "lint": {"cmd": "true"}},
+                                                              "stages": {"ship": ["test", "types", "lint"]}})}, None),
+]
+with tempfile.TemporaryDirectory() as root:
+    git(root, "init", "-q", "-b", "main")
+    for folder in (".claude", ".github/workflows", "src"):
+        os.makedirs(os.path.join(root, folder))
+    for name, text in ((".claude/funnel.config.json", json.dumps(FUNNEL)), (".github/workflows/ci.yml", CI),
+                       ("vitest.config.ts", COVERAGE), ("eslint.config.mjs", LINT)):
+        write(root, name, text)
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "base")
+    for number, (name, files, said) in enumerate(CASES):
+        git(root, "checkout", "-q", "-b", "case%d" % number, "main")
+        for path, text in files.items():
+            write(root, path, text)
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", name)
+        code, out = gate(root, "ship")
+        warned = [line for line in out.splitlines() if line.startswith("looser check")]
+        good = len(warned) == 1 and said in warned[0] if said else not warned
+        check("%s %s" % (name, "is named, and ships" if said else "is not"), code == 0 and good, (code, out))
+
 sys.exit(failures > 0)

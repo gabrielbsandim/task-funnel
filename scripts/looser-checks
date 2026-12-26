@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Names the lines of a branch that make its own checks accept more.
+
+    looser-checks --base origin/main     one line per find, exit 0 always; `gate ship` calls it
+
+Reads only the config that judges the branch: CI workflows, lint, types, test runner,
+git hooks and the funnel config. A change there is ordinary, so it is not the signal.
+On 367 merged pull requests of four repositories, "a check file changed" fired on 39,
+nearly all of them stricter or neutral. The signal is a line that switches something
+off, a coverage limit that went down, and a gate the ship stage lost.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+
+CHECK_FILE = re.compile(
+    r"(^|/)(\.github/workflows/[^/]+$|\.gitlab-ci|\.husky/|\.?lefthook\.|eslint\.config\.|\.eslintrc|biome\.jsonc?$"
+    r"|\.dependency-cruiser|\.stylelintrc|stylelint\.config\.|tsconfig[^/]*\.json$|(vite|vitest|jest|playwright)\.config\."
+    r"|\.gitleaks\.toml$|(ruff|mypy|pytest)\.(toml|ini)$|setup\.cfg$|pyproject\.toml$)")
+FUNNEL = ".claude/funnel.config.json"
+OFF = re.compile(
+    r"continue-on-error:\s*true|\|\|\s*(true|exit 0|:)\s*(['\"]?\s*$|[;&#])|--no-verify|--passWithNoTests"
+    r"|passWithNoTests['\"]?\s*:\s*true|^\s*if:\s*(\$\{\{\s*)?false\b"
+    r"|:\s*\[?\s*['\"]off['\"]|['\"]?(strict\w*|no[A-Z]\w+)['\"]?\s*:\s*false\b|ignore_errors\s*=\s*true"
+    r"|ignore(Build|DuringBuild)\w*\s*:\s*true", re.IGNORECASE)
+LIMIT = re.compile(
+    r"\b(lines|branches|functions|statements|fail_under|minCoverage)['\"]?\s*[:=]\s*(\d{1,3}(?:\.\d+)?)\b", re.IGNORECASE)
+COMMENT = re.compile(r"^\s*(#|//|/?\*)")
+
+
+def git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True)
+
+
+def looser_lines(patch):
+    """(file, line) for every added line that switches a check off or lowers a limit."""
+    found, path, before = [], None, {}
+    removed = set()
+    for line in patch.splitlines():
+        if line.startswith("--- "):
+            path = None
+            continue
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else None
+            before, removed = {}, set()
+            continue
+        if path is None or not CHECK_FILE.search(path) or line[:1] not in "+-" or COMMENT.match(line[1:]):
+            continue
+        text = line[1:].strip()
+        limits = [(k.lower(), float(v)) for k, v in LIMIT.findall(text)]
+        if line[0] == "-":
+            before.update(limits)
+            removed.add(text)
+            continue
+        lower = any(value < before.get(key, value) for key, value in limits)
+        if text not in removed and (lower or OFF.search(text)):
+            found.append((path, text))
+    return found
+
+
+def config_at(ref):
+    try:
+        return json.loads(git("show", f"{ref}:{FUNNEL}").stdout)
+    except ValueError:
+        return {}
+
+
+def lost_gates(old, new):
+    stage = lambda config: set((config.get("stages") or {}).get("ship") or [])
+    return sorted(stage(old) - stage(new)) if new else []
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--base", required=True)
+    base = parser.parse_args().base
+    fork = git("merge-base", base, "HEAD").stdout.strip()
+    if not fork:
+        return 0
+    patch = git("-c", "core.quotepath=off", "diff", "-U0", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", fork, "HEAD").stdout
+    for path, text in looser_lines(patch):
+        print(f"{path}: {text[:100]}")
+    for gate in lost_gates(config_at(fork), config_at("HEAD")):
+        print(f"{FUNNEL}: the ship stage no longer runs {gate}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

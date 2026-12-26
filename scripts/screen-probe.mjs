@@ -11,6 +11,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 const SETTLE_MS = 500;
 const LOAD_MS = 20000;
 const STATE_MS = 5000;
+const REVEAL_MS = 1500;
 const MAX_TABS = 40;
 const TOGETHER = 4;
 
@@ -181,6 +182,105 @@ function measure() {
     if (last && n > last + 1) found["skipped-heading"].push(`h${last} to ${name(h)}`);
     last = n;
   }
+  return found;
+}
+
+// Runs in the page. Text a person never gets to read: transparent for good, or under
+// something opaque. Each piece is scrolled to first, because many appear only then.
+async function unread(waitMs) {
+  const up = (e) => {
+    const list = [];
+    for (let n = e; n; n = n.parentElement) list.push(n);
+    return list;
+  };
+  const say = (e) => `${e.tagName.toLowerCase()}${e.id ? `#${e.id}` : ""} "${e.textContent.trim().replace(/\s+/g, " ").slice(0, 30)}"`;
+  const opacity = (e) => up(e).reduce((a, n) => a * +getComputedStyle(n).opacity, 1);
+  const boxesOf = (e) => {
+    const range = document.createRange();
+    return [...e.childNodes].filter((n) => n.nodeType === 3 && n.textContent.trim())
+      .flatMap((n) => { range.selectNodeContents(n); return [...range.getClientRects()]; })
+      .filter((r) => r.width > 1 && r.height > 1);
+  };
+  const LATER = "[aria-hidden='true'], [inert], [hidden], [role='tooltip'], [popover], dialog:not([open]), a, button, [role='button']";
+  const OPENS = /:(hover|focus|focus-within|focus-visible|checked|target|active)\b/;
+  const reveals = [];
+  const collect = (rules) => {
+    for (const r of rules) {
+      if (r.cssRules?.length) collect(r.cssRules);
+      if (r.selectorText && OPENS.test(r.selectorText) && r.style?.opacity) reveals.push(r.selectorText.replace(/:(hover|focus-within|focus-visible|focus|checked|target|active)\b/g, ""));
+    }
+  };
+  for (const sheet of document.styleSheets) {
+    try {
+      collect(sheet.cssRules);
+    } catch {
+      continue;
+    }
+  }
+  const onDemand = (e) => e.closest(LATER) || getComputedStyle(e).pointerEvents === "none" || reveals.some((selector) => {
+    try {
+      return e.closest(selector);
+    } catch {
+      return false;
+    }
+  });
+  const inside = (p, e) => p.x >= 0 && p.y >= 0 && p.x < innerWidth && p.y < innerHeight && up(e).every((n) => {
+    if (getComputedStyle(n).overflow === "visible" || n === document.body || n === document.documentElement) return true;
+    const b = n.getBoundingClientRect();
+    return p.x >= b.left && p.x <= b.right && p.y >= b.top && p.y <= b.bottom;
+  });
+  const solid = (e) => {
+    const s = getComputedStyle(e);
+    if (opacity(e) < 0.9) return false;
+    if (/^(IMG|VIDEO|CANVAS|IFRAME)$/.test(e.tagName)) return true;
+    const alpha = s.backgroundColor.match(/^rgba\(.*,\s*([\d.]+)\)$|\/\s*([\d.]+)\)$/);
+    return s.backgroundColor !== "transparent" && (!alpha || +(alpha[1] || alpha[2]) >= 0.9);
+  };
+  // Slides, tabs and skeletons share one box on purpose, and what is pinned to the
+  // window moves off the text as the page scrolls.
+  const onPurpose = (e, cover) => {
+    const mine = up(e);
+    const theirs = up(cover);
+    const common = theirs.find((n) => mine.includes(n));
+    const above = theirs.slice(0, theirs.indexOf(common));
+    if (above.some((n) => /fixed|sticky/.test(getComputedStyle(n).position) || n.matches("dialog, [role='dialog'], [popover]"))) return true;
+    const [a, b] = [mine[mine.indexOf(common) - 1], above.at(-1)].map((n) => n?.getBoundingClientRect());
+    return Boolean(a && b) && ["left", "top", "width", "height"].every((k) => Math.abs(a[k] - b[k]) <= 2);
+  };
+  const coverOf = (e) => {
+    const points = boxesOf(e).flatMap((r) => [0.1, 0.3, 0.5, 0.7, 0.9].map((f) => ({ x: r.left + r.width * f, y: r.top + r.height / 2 })))
+      .filter((p) => inside(p, e));
+    const covers = points.map((p) => {
+      const top = document.elementFromPoint(p.x, p.y);
+      return top && !top.contains(e) && !e.contains(top) && solid(top) && !onPurpose(e, top) ? top : null;
+    }).filter(Boolean);
+    return covers.length && covers.length >= points.length / 2 ? covers[0] : null;
+  };
+
+  const found = { "invisible-text": [], "covered-text": [] };
+  const texts = [...document.querySelectorAll("body *")].filter((e) => !/^(SCRIPT|STYLE|OPTION|NOSCRIPT)$/.test(e.tagName) && !e.closest("svg")
+    && boxesOf(e).length && getComputedStyle(e).visibility === "visible");
+  const start = [scrollX, scrollY];
+  const roots = new Map();
+  for (const e of texts.filter((x) => opacity(x) === 0 && !onDemand(x)))
+    roots.set(up(e).findLast((n) => +getComputedStyle(n).opacity === 0), e);
+  for (const [root, e] of [...roots].slice(0, 10)) {
+    e.scrollIntoView({ block: "center", behavior: "instant" });
+    for (let t = 0; t < waitMs && opacity(e) === 0; t += 50) await new Promise((ok) => setTimeout(ok, 50));
+    const r = root.getBoundingClientRect();
+    const stacked = [...(root.parentElement?.children || [])].some((n) => n !== root && opacity(n) > 0
+      && ["left", "top", "width"].every((k) => Math.abs(n.getBoundingClientRect()[k] - r[k]) <= 2));
+    if (opacity(e) === 0 && !stacked) found["invisible-text"].push(say(e));
+  }
+  // A label drawn over its field often lets the pointer through, and would read as covered.
+  const hit = document.head.appendChild(Object.assign(document.createElement("style"), { textContent: "*{pointer-events:auto!important}" }));
+  for (const e of texts.filter((x) => opacity(x) > 0 && !x.closest("[aria-hidden='true'], [inert]"))) {
+    e.scrollIntoView({ block: "center", behavior: "instant" });
+    const cover = coverOf(e);
+    if (cover) found["covered-text"].push(`${say(e)} is under ${say(cover)}`);
+  }
+  hit.remove();
+  scrollTo({ left: start[0], top: start[1], behavior: "instant" });
   return found;
 }
 
@@ -430,6 +530,7 @@ async function probeRoute(cdp, plan, route) {
       add("page-error", page.seen.thrown, viewport.width);
       add("failed-request", page.seen.failed, viewport.width);
       for (const [rule, whats] of Object.entries(await page.run(measure))) add(rule, whats, viewport.width);
+      for (const [rule, whats] of Object.entries(await page.run(unread, REVEAL_MS))) add(rule, whats, viewport.width);
       if (index) continue;
       add("no-name", await unnamed(page), viewport.width);
       const forced = await states(page, url, (mode) => join(plan.out, `${slug}-${mode}.png`));

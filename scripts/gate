@@ -152,12 +152,23 @@ warn_untracked() {
   done < <(git -C "$REPO_ROOT" ls-files -z --others --exclude-standard)
 }
 
+# Only a warning: turning a check off can be the task, but the person has to hear it.
+warn_looser() {
+  local base line
+  base="$("$CFG" get .base)"
+  git rev-parse -q --verify "origin/$base" >/dev/null && base="origin/$base"
+  "$BIN_DIR/looser-checks" --base "$base" | head -10 | while IFS= read -r line; do
+    printf 'looser check   %s (say why in the pull request)\n' "$line" >&2
+  done || true
+}
+
 if [ "${stage:-}" = ship ] && [ $verify -eq 0 ]; then
   pending="$(uncommitted)"
   [ -z "$pending" ] || die "ship gates the commits being pushed, and these changes are in none:
 $pending
 Commit them, or put them away, then run it again."
   warn_untracked
+  warn_looser
 fi
 
 # A gate that runs a superset of another, coverage over the plain suite, proves that

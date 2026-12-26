@@ -83,7 +83,7 @@ names the keys nothing reads any more (`lenses`, whose documents belong in `revi
 | --- | --- |
 | `kit worktree add/rm/gc` | `add` creates the branch and worktree from the config, runs its setup and moves the issue to in progress. `--from <branch or commit>` stacks it on work not merged yet, and a second slice of one issue gets its own folder. `gc` removes only what it can prove is finished, and says why it kept the rest. |
 | `kit lane [file...]` | `risk` when a file matches `risk.paths`, with the match; `direct` otherwise. With no files it reads the branch's diff. |
-| `kit gate <stage>` | runs the stage's gates. `ship` refuses while a tracked file has uncommitted changes, before the gates or left by one of them, because the push would not send them, and names up to 10 forgotten new files. A receipt keyed by the working tree's SHA means the same code is never checked twice, the pre-push hook included: `kit gate --verify ship >/dev/null 2>&1 && exit 0` at its top. `gateJobs` runs independent gates at once, `exclusive` keeps one alone, and `covers` names the gates another one proves. |
+| `kit gate <stage>` | runs the stage's gates. `ship` refuses while a tracked file has uncommitted changes, before the gates or left by one of them, because the push would not send them, and names up to 10 forgotten new files. It also prints, without stopping, each line of the branch that switches a check off, lowers a coverage limit or drops a gate from the ship stage. A receipt keyed by the working tree's SHA means the same code is never checked twice, the pre-push hook included: `kit gate --verify ship >/dev/null 2>&1 && exit 0` at its top. `gateJobs` runs independent gates at once, `exclusive` keeps one alone, and `covers` names the gates another one proves. |
 | `kit review` | the one review dispatch, with the diff in a file. It takes the lane from `risk.paths`, reads a stacked slice alone with `--base <its parent>`, counts one round per reviewed head, and exits 3 past the lane's cap; only `--reset-rounds` clears the count. Two pull requests once ran 21 and 25 rounds under a cap that was only written down. |
 | `kit screens` | the routes that reach a changed screen, by walking the import graph to the router entry. `--probe` brings the app up, opens them in a real browser at every viewport and prints what is measurably wrong, with screenshots; `--route /x` does that for one route. `--preflight` says whether the screens can be opened here. |
 | `kit design` | interface defects a static read catches in the lines the branch adds: gradient text, side tabs, bounce easing, tiny text, tight leading, wide tracking, a value a hair off a `ui.tokens` token, a missing `alt`, an outline removed with no `:focus-visible`, motion with no `prefers-reduced-motion`. `design-ignore: <rule> who decided: <evidence>` silences one rule, and an ignore without evidence is itself a finding. |
@@ -127,8 +127,8 @@ rules. `kit design` then scans the added lines for what a static read can decide
 
 On the direct and risk lanes, when `browser.enabled` is true, the session then runs
 `kit screens --probe` before the commit. It needs node 22 and a Chrome or Chromium, uses no
-model, and measures each route at every viewport: contrast, cut and tiny text, elements past
-the edge, sideways scroll (at 320px too), targets under 24px, broken images, skipped headings, controls with
+model, and measures each route at every viewport: contrast, cut and tiny text, text that
+never appears or sits under something opaque, elements past the edge, sideways scroll (at 320px too), targets under 24px, broken images, skipped headings, controls with
 no accessible name, focus that shows nothing, page errors and failed requests. It also answers
 the page's own JSON requests with nothing yet, with an error and with an empty list, and says
 when the screen crashes, goes blank or says nothing. The session fixes what the change caused
@@ -208,8 +208,9 @@ Eight are registered, each protecting a property the funnel depends on:
   the 17 pull requests opened in the six days after install were over budget**,
   median 5798 characters of prose against 2000, worst 10545. An instruction that
   is read and agreed with is not a gate. It imports `scripts/pr-body` rather than
-  reimplementing the measurement, and fails open on everything it cannot judge:
-  a body file not written yet, `--fill`, an unparseable command. Raise the
+  reimplementing the measurement, and follows a variable the same command assigns and a
+  file read with `$(cat file)`. It fails open on what it cannot read, a body file not
+  written yet or the output of a program, and says that the length was not checked. Raise the
   budget for one repository with `KIT_PR_BODY_MAX`.
 - **`gate-env`** refuses a Bash command that runs a gate's tool without the
   environment the gate's `cmd` gives it, and names the `kit gate` that has it. A package

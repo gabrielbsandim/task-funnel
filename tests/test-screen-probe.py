@@ -57,6 +57,33 @@ PAGES = {
     "clean-custom-ring": ("a:focus-visible{outline:none;box-shadow:0 0 0 3px #1f4fa3}", "<p><a href=/>Back to the list</a></p>", None),
     "clean-form": ("input{height:32px}", "<label>Name <input></label><label><input type=checkbox> Active</label>", None),
 }
+REVEAL = "<script>new IntersectionObserver((es,o)=>es.forEach(e=>e.isIntersecting&&e.target.classList.add('in'))).observe(document.querySelector('.r'))</script>"
+STACK = ".s{position:relative;height:60px;width:260px}.s>*{position:absolute;inset:0;margin:0;background:#fff}"
+PAGES.update({
+    "invisible-stuck": (".r{opacity:0}", "<p class=r>Total of the month</p>", "invisible-text"),
+    "invisible-parent": (".r{opacity:0}", "<section class=r><h2>Results</h2><p>Total of the month</p></section>", "invisible-text"),
+    "invisible-below-the-fold": (".g{height:2000px}.r{opacity:0}", "<div class=g></div><p class=r>Total of the month</p>", "invisible-text"),
+    "invisible-same-colour": (".r{color:#fff}", "<p class=r>Total of the month</p>", "low-contrast"),
+    "covered-by-a-box": (".b{height:60px;margin-top:-50px;position:relative;background:#eee}", "<p>Total of the month</p><div class=b></div>", "covered-text"),
+    "covered-by-an-image": (".b{display:block;margin-top:-50px;position:relative}", "<p>Total of the month</p><canvas class=b width=300 height=60></canvas>", "covered-text"),
+    "covered-half": (".w{position:relative;width:300px}.b{position:absolute;right:0;top:0;width:260px;height:30px;background:#ddd}", "<div class=w><p>Total of the month to pay</p><div class=b></div></div>", "covered-text"),
+    "clean-sr-only": (".sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}", "<p><span class=sr>Opens in a new tab</span>Report</p>", None),
+    "clean-off-screen": (".sk{position:absolute;left:-9999px}", "<p><span class=sk>Skip to content</span>Report</p>", None),
+    "clean-closed-menu": (".n{opacity:0;pointer-events:none;position:absolute}", "<nav class=n><p>Settings</p></nav><p>Report</p>", None),
+    "clean-closed-dialog": ("", "<dialog><p>Delete it?</p></dialog><p>Report</p>", None),
+    "clean-tooltip": (".t{opacity:0}", "<p>Report</p><div class=t role=tooltip>Since Monday</div>", None),
+    "clean-hover": (".t{opacity:0}.row:hover .t{opacity:1}", "<div class=row><p>Report</p><p class=t>Edited by Ana</p></div>", None),
+    "clean-reveal-on-scroll": (".g{height:2000px}.r{opacity:0;transition:opacity .3s}.in{opacity:1}", "<div class=g></div><p class=r>Total of the month</p>" + REVEAL, None),
+    "clean-fade-carousel": (STACK + ".off{opacity:0}", "<div class=s><p>First slide</p><p class=off>Second slide</p></div>", None),
+    "clean-stacked-carousel": (STACK, "<div class=s><p>First slide</p><p>Second slide</p></div>", None),
+    "clean-track-carousel": (".v{overflow:hidden;width:140px;position:relative}.k{display:flex;width:280px}.k p{width:140px;flex:none}", "<div class=v><div class=k><p>First slide</p><p>Second slide</p></div></div>", None),
+    "clean-sticky-header": (".h{position:sticky;top:0;background:#fff;height:60px}.g{height:1500px}", "<div class=h>Site</div><p>First</p><div class=g></div><p>Last</p>", None),
+    "clean-fixed-bar": (".h{position:fixed;bottom:0;left:0;right:0;background:#fff;height:60px}.g{height:1500px}", "<p>First</p><div class=g></div><p>Last</p><div class=h>Menu</div>", None),
+    "clean-accordion": (".a{height:0;overflow:hidden}", "<p>Question</p><div class=a><p>The answer</p></div><p>Next question</p>", None),
+    "clean-floating-label": (".f{position:relative}.f span{position:absolute;left:8px;top:6px;pointer-events:none}.f input{height:36px;background:#fff}", "<label class=f><input><span>Name</span></label>", None),
+    "clean-card-link": (".c{position:relative;padding:16px;background:#f5f5f5}.c a::after{content:'';position:absolute;inset:0}", "<div class=c><p>Total of the month</p><a href=/>Open</a></div>", None),
+    "clean-scrim": (".c{position:relative}.o{position:absolute;inset:0;background:rgba(0,0,0,.05)}", "<div class=c><p>Total of the month</p><div class=o></div></div>", None),
+})
 LIST = "<main id=out>Loading</main><script>const out=document.getElementById('out');fetch('/api/items')%s</script>"
 PAGES["states-good"] = ("", LIST % (
     ".then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{out.textContent=d.items.length?d.items.join(', '):'No items yet'})"

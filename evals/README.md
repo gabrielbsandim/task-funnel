@@ -23,6 +23,8 @@ kit eval-delta evals/results/*.json --min 0.1  # exit 3 when the mean delta is b
 `--scaffold` runs each case's `scaffold.sh` as you, so read it first. Without `Write` and
 `Edit` the repository is read-only, and the risk cases then measure the sandbox.
 
+An idea that wins is run again, next to its control, before it enters the plugin: one win can be luck.
+
 Read the difference between the arms, not the score: a case the model passes alone passes any
 threshold. Two more arms help. `kit eval-control` gives the bare model the plugin's rules as five
 lines, and `arm-isolation-canary` shows whether anything of yours leaks into the bare arm.
