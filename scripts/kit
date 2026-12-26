@@ -7,6 +7,7 @@
 #   kit worktree gc            remove the provably finished worktrees
 #   kit lane [file...]         direct or risk, from risk.paths
 #   kit review [direct|risk]   the review dispatch for this branch, rounds capped per lane
+#   kit review --here [commit] the same reader on the branch as it stands, no config needed
 #   kit screens [--preflight]  routes the changed screens are reachable at, or whether
 #                              a browser lens can run here at all
 #   kit screens --probe        open those routes in a real browser and print what is

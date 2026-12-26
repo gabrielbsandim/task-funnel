@@ -3,6 +3,10 @@
 #
 #   review-package [direct|risk] [--base <commit>] [--since <sha>] [--reset-rounds]
 #   review-package --lane [file...]
+#   review-package --here [<commit>]
+#
+# --here is the review with nothing installed around it: the branch as it stands, uncommitted
+# lines included, with no config needed and no round counted.
 #
 # One reader gets the whole diff and the whole spec. Five lenses over five slices were
 # measured against it on 26 real changes and found 34 of 78 serious bugs where the single
@@ -22,7 +26,7 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 # Exit 3 is a refusal: the input was understood, and the answer is no.
 refuse() { printf '%s\n' "$*" >&2; exit 3; }
 
-since="" onto="" reset=0 lane_only=0 lane=""
+since="" onto="" reset=0 lane_only=0 lane="" here=0 start=""
 files=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -30,8 +34,9 @@ while [ $# -gt 0 ]; do
     --base) [ $# -ge 2 ] || die "--base needs a commit"; onto="$2"; shift 2 ;;
     --reset-rounds) reset=1; shift ;;
     --lane) lane_only=1; shift; files=("$@"); break ;;
+    --here) here=1; shift; [ $# -eq 0 ] || { start="$1"; shift; } ;;
     direct|risk) lane="$1"; shift ;;
-    *) die "usage: kit review [direct|risk] [--base <commit>] [--since <sha>] [--reset-rounds]" ;;
+    *) die "usage: kit review [direct|risk] [--base <commit>] [--since <sha>] [--reset-rounds], or kit review --here [<commit>]" ;;
   esac
 done
 
@@ -41,6 +46,7 @@ NOISE="':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glo
 # the branch against its base, always without lock and generated files.
 diff_args() {
   local spec base
+  if [ "$here" -eq 1 ]; then printf '%s -- . %s' "$start" "$NOISE"; return; fi
   base="$("$CFG" get .base)"
   spec="$("$CFG" get '.slices.all')"
   [ -n "$spec" ] || spec="$base...HEAD"
@@ -64,18 +70,92 @@ changed_paths() { git_diff "--name-only --no-renames"; }
 # The first path on stdin that a `risk.paths` pattern matches, as "file matches glob".
 # They are shell case patterns, so `*` crosses directories.
 risk_match() {
-  local file glob
-  local -a paths globs
-  mapfile -t paths
-  mapfile -t globs < <("$CFG" get '.risk.paths[]?')
-  for file in "${paths[@]}"; do
-    for glob in "${globs[@]}"; do
+  local file glob paths globs
+  paths="$(cat)"
+  globs="$("$CFG" get '.risk.paths[]?')"
+  while IFS= read -r file; do
+    while IFS= read -r glob; do
       [ -n "$file" ] && [ -n "$glob" ] || continue
       # shellcheck disable=SC2254
       case "$file" in $glob) printf '%s matches %s' "$file" "$glob"; return 0 ;; esac
-    done
+    done <<<"$globs"
+  done <<<"$paths"
+}
+
+# The Antigravity bundle registers its agents without the plugin's prefix, and picks the model.
+agent=task-funnel:
+[ -z "${ANTIGRAVITY_AGENT:-}" ] || agent=""
+
+# The dispatch both reviews print: <model> <diff> <what the diff leaves out>.
+print_reader() {
+  local model="$1" guide
+  [ -n "$agent" ] || model=""
+  printf '\ndispatch %sfunnel-reviewer%s, once, with these lines verbatim:\n\n' "$agent" "$model"
+  printf '  Worktree: %s\n' "$REPO_ROOT"
+  printf '  Diff, without lock and generated files: %s\n' "$2"
+  [ -z "$3" ] || printf '  Changed too, and left out of the diff: %s\n' "$3"
+  guide="$("$CFG" get '.reviewGuide')"
+  [ -n "$guide" ] || return 0
+  # An untracked guide is absent from a worktree, so the checkout that owns the config is next.
+  [ -f "$REPO_ROOT/$guide" ] && guide="$REPO_ROOT/$guide" || guide="$CONFIG_DIR/$guide"
+  printf '  What reviews of this repository look for: %s\n' "$guide"
+}
+
+# Where the branch left its base, or the commit the user named, as a hash because the shell
+# evaluates the range.
+here_start() {
+  local base ref named
+  if [ -n "$start" ]; then
+    named="$(git -C "$REPO_ROOT" rev-parse --verify --quiet "$start^{commit}")" || refuse "$start does not resolve to a commit"
+    git -C "$REPO_ROOT" merge-base "$named" HEAD || refuse "$start shares no commit with this branch"
+    return
+  fi
+  base="$("$CFG" get .base)"
+  for ref in "refs/remotes/origin/$base" "refs/heads/$base"; do
+    git -C "$REPO_ROOT" merge-base "$ref" HEAD 2>/dev/null && return
+  done
+  refuse "no base branch was found here, so name the commit to start from, HEAD~1 for example"
+}
+
+# A file git does not track is in no diff, and in work not committed yet it is often the change.
+# Read with -z, because git quotes a name that holds a quote, a tab or a backslash.
+untracked() {
+  local file
+  ( cd "$REPO_ROOT" && eval "git ls-files -z --others --exclude-standard -- . $NOISE" ) | while IFS= read -r -d '' file; do
+    [ ! -f "$REPO_ROOT/$file" ] || printf '%s\n' "$file"
   done
 }
+
+everything() {
+  changed_paths
+  [ "$here" -eq 0 ] || untracked
+}
+
+# The changed files that are not in <names>, at most five of them: lock and generated files.
+left_out_of() {
+  ( NOISE=""; everything ) | { grep -vxF -f <(printf '%s\n' "$1") || true; } \
+    | awk 'NF && ++n <= 5 {s = s (n > 1 ? ", " : "") $0} END {if (n > 5) s = s " and " n - 5 " more"; print s}'
+}
+
+if [ "$here" -eq 1 ]; then
+  git -C "$REPO_ROOT" rev-parse --verify --quiet HEAD >/dev/null || refuse "this repository has no commit yet, so there is nothing to compare with"
+  start="$(here_start)"
+  new="$(untracked)"
+  names="$(everything)"
+  left_out="$(left_out_of "$names")"
+  [ -n "$names" ] || [ -z "$left_out" ] || refuse "only lock or generated files changed since ${start:0:8} ($left_out), so there is nothing to review"
+  [ -n "$names" ] || refuse "nothing changed since ${start:0:8}, so there is nothing to review. To read older work, name the commit before it, HEAD~3 for example"
+  why="$(printf '%s\n' "$names" | risk_match)"
+  model=" with model sonnet"
+  [ -z "$why" ] || model=""
+  diff="$OUT/here.$( { git_diff -U8; printf '%s' "$new"; } | git hash-object --stdin | cut -c1-8).diff"
+  { git_diff --stat=200; echo; git_diff -U8; } >"$diff.$$"
+  mv -f "$diff.$$" "$diff"
+  printf 'reviewing %s file(s) changed since %s%s\n' "$(printf '%s\n' "$names" | wc -l | tr -d ' ')" "${start:0:8}" "${why:+   ($why)}"
+  print_reader "$model" "$diff" "$left_out"
+  [ -z "$new" ] || printf '  New files git does not track yet, part of the change and in no diff:\n%s\n' "$(printf '%s\n' "$new" | sed 's/^/    /')"
+  exit 0
+fi
 
 # Checked before a round is claimed: a round spent on nothing still counts against the
 # cap, and a --since off this branch names a range that is not the fix.
@@ -110,7 +190,7 @@ if [ "$lane_only" -eq 1 ]; then
 fi
 
 names="$(changed_paths)"
-left_out="$( ( NOISE=""; changed_paths ) | { grep -vxF -f <(printf '%s\n' "$names") || true; } | awk 'NF && ++n <= 5 {s = s (n > 1 ? ", " : "") $0} END {if (n > 5) s = s " and " n - 5 " more"; print s}')"
+left_out="$(left_out_of "$names")"
 if [ -z "$names" ]; then
   [ -z "$left_out" ] || refuse "only lock or generated files changed ($left_out), so there is nothing to review: say in the report why they moved"
   [ -z "$since" ] || refuse "nothing changed in ${since:0:8}..HEAD, so there is no fix round to review"
@@ -128,10 +208,6 @@ if [ -z "$lane" ]; then
   # A fix rarely touches the path that made the change risky, so the branch remembers.
   [ "$reset" -eq 1 ] || [ ! -f "$ledger.risk" ] || lane=risk
 fi
-# The Antigravity bundle registers its agents without the plugin's prefix.
-agent=task-funnel:
-[ -z "${ANTIGRAVITY_AGENT:-}" ] || agent=""
-
 cap="$("$CFG" get ".lanes.$lane.maxRounds")"
 [ -n "$cap" ] || cap="$("$CFG" get .maxRounds)"
 
@@ -168,17 +244,8 @@ printf 'lane     %s, round %s of %s%s\n' "$lane" "$round" "$cap" "${why:+   ($wh
 # On those 26 changes Sonnet found the same 36 of 41 known bugs as Opus, at 40% of the price,
 # and fewer of the rare ones, so Opus reads only what can break money, access or data.
 model=""
-[ "$lane" != direct ] || [ -n "${ANTIGRAVITY_AGENT:-}" ] || model=" with model sonnet"
-printf '\ndispatch %sfunnel-reviewer%s, once, with these lines verbatim:\n\n' "$agent" "$model"
-printf '  Worktree: %s\n' "$REPO_ROOT"
-printf '  Diff, without lock and generated files: %s (%s changed lines)\n' "$diff" "$lines"
-[ -z "$left_out" ] || printf '  Changed too, and left out of the diff: %s\n' "$left_out"
-guide="$("$CFG" get '.reviewGuide')"
-if [ -n "$guide" ]; then
-  # An untracked guide is absent from a worktree, so the checkout that owns the config is next.
-  [ -f "$REPO_ROOT/$guide" ] && guide="$REPO_ROOT/$guide" || guide="$CONFIG_DIR/$guide"
-  printf '  What reviews of this repository look for: %s\n' "$guide"
-fi
+[ "$lane" != direct ] || model=" with model sonnet"
+print_reader "$model" "$diff ($lines changed lines)" "$left_out"
 [ -z "$since" ] || printf '  This is a fix round: the diff is the fix alone, %s..%s\n' "${since:0:8}" "${head:0:8}"
 if [ -n "$since" ]; then
   printf '\nand then the request, the whole spec, and each earlier finding with how it was settled.\n'

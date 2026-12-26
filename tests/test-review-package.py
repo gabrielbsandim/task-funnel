@@ -28,7 +28,10 @@ def check(name, ok, detail=""):
 
 
 def git(root, *args):
-    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+    out = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
+    if out.returncode:
+        raise SystemExit(f"git {' '.join(args)} left {out.returncode}: {out.stdout}{out.stderr}")
+    return out.stdout.strip()
 
 
 def write(root, path, text):
@@ -61,7 +64,7 @@ def config(root, **extra):
 
 
 def repo():
-    root = tempfile.mkdtemp(prefix="kit-review-")
+    root = os.path.realpath(tempfile.mkdtemp(prefix="kit-review-"))
     git(root, "init", "-q", "-b", "main")
     git(root, "config", "user.email", "t@t")
     git(root, "config", "user.name", "t")
@@ -73,7 +76,13 @@ def repo():
     return root
 
 
+def here_diff(text):
+    found = re.search(r"generated files: (\S+)$", text, re.M)
+    return open(found.group(1)).read() if found else ""
+
+
 root = repo()
+bare = os.path.realpath(tempfile.mkdtemp(prefix="kit-here-"))
 tree = root + "-wt"
 try:
     # 1. Nothing to read is a refusal that claims no round.
@@ -247,8 +256,70 @@ try:
     commit(root, "many", files={f"src/many/{'n' * 60}{i}.ts": "x\n" for i in range(1500)})
     code, out, err = plan(root, "--lane")
     check("12 a list longer than a pipe buffer is read", code == 0 and out.startswith("direct"), out + err)
+
+    # 14. --here reads the branch as it stands, in a repository nobody configured.
+    git(bare, "init", "-q", "-b", "master")
+    git(bare, "config", "user.email", "t@t")
+    git(bare, "config", "user.name", "t")
+    code, out, err = plan(bare, "--here")
+    check("14 a repository with no commit is refused", code == 3 and "no commit yet" in err, out + err)
+    commit(bare, "base", files={"a.py": "a = 1\n", ".gitignore": "secret\n"})
+    code, out, err = plan(bare, "--here")
+    check("14 nothing changed is refused, with the way to read older work", code == 3 and "HEAD~3" in err, out + err)
+    git(bare, "switch", "-q", "-c", "work")
+    commit(bare, "one", files={"a.py": "a = 2\n", "yarn.lock": "noise\n"})
+    write(bare, "a.py", "a = 2\nb = 3\n")
+    write(bare, "new file é.py", "c = 4\n")
+    write(bare, "secret", "ignored\n")
+    before = git(bare, "status", "--porcelain")
+    code, out, err = plan(bare, "--here")
+    diff = here_diff(out)
+    check("14 a local master is the base, with no remote and no config", code == 0 and "+a = 2" in diff, out + err)
+    check("14 the uncommitted line is in it, and the lock file is not", "+b = 3" in diff and "yarn.lock" not in diff, diff)
+    check("14 a new file is named, an ignored one is not", "    new file é.py\n" in out and "secret" not in out, out)
+    check("14 nothing is printed as an error", err == "", err)
+    check("14 one reader, on Sonnet", out.count("dispatch task-funnel:funnel-reviewer with model sonnet, once") == 1, out)
+    check("14 the repository is left as it was", git(bare, "status", "--porcelain") == before, before)
+    check("14 and no round is counted", not glob.glob(os.path.join(bare, ".git/claude-kit/review/rounds.*")), "a ledger")
+    write(bare, 'say "hi"\\.py', "d = 5\n")
+    write(bare, "poetry.lock", "noise\n")
+    out = plan(bare, "--here")[1]
+    check("14 a name git would quote is still a new file", '    say "hi"\\.py\n' in out, out)
+    check("14 the lock files are named as left out, not as new files",
+          "left out of the diff: yarn.lock, poetry.lock\n" in out and "    poetry.lock" not in out, out)
+    os.remove(os.path.join(bare, 'say "hi"\\.py'))
+    os.remove(os.path.join(bare, "poetry.lock"))
+    commit(bare, "two", files={"b.py": "z = 1\n"})
+    first, out = out, plan(bare, "--here", "HEAD~1")[1]
+    check("14 a diff a reader still has open is not overwritten", here_diff(first) == diff, here_diff(first))
+    check("14 a named commit moves the start", "+z = 1" in here_diff(out) and "-a = 1" not in here_diff(out), here_diff(out))
+    git(bare, "switch", "-q", "master")
+    commit(bare, "theirs", files={"theirs.py": "t = 1\n"})
+    git(bare, "switch", "-q", "work")
+    check("14 a base that moved on brings nothing of others", "theirs" not in here_diff(plan(bare, "--here", "master")[1]))
+    git(bare, "switch", "-q", "-c", "locks")
+    commit(bare, "locks", files={"yarn.lock": "more\n"})
+    os.rename(os.path.join(bare, "new file é.py"), os.path.join(bare, "secret"))
+    git(bare, "checkout", "-q", "--", ".")
+    code, out, err = plan(bare, "--here", "HEAD~1")
+    check("14 only a lock file changed, and the refusal names it", code == 3 and "(yarn.lock)" in err, out + err)
+    git(bare, "switch", "-q", "work")
+    git(bare, "branch", "x;touch${IFS}pwned")
+    plan(bare, "--here", "x;touch${IFS}pwned")
+    check("14 a branch name is never run as a command", not glob.glob(os.path.join(bare, "pwned*")))
+    code, out, err = plan(bare, "--here", "nowhere")
+    check("14 a commit that does not exist is refused", code == 3 and "does not resolve" in err, out + err)
+    write(bare, ".claude/funnel.config.json", json.dumps({"base": "master", "risk": {"paths": ["*fee*"]}, "slices": {"all": "HEAD~1"}, "reviewGuide": "rules.md"}))
+    write(bare, "fee.py", "f = 1\n")
+    out = plan(bare, "--here")[1]
+    check("14 a risk path of a configured repository reads on the agent's own model",
+          "funnel-reviewer, once" in out and "fee.py matches *fee*" in out and "+a = 2" in here_diff(out), out)
+    check("14 and gets the repository's review rules", f"look for: {bare}/rules.md\n" in out, out)
+    out = plan(bare, "--here", env={**ENV, "ANTIGRAVITY_AGENT": "1"})[1]
+    check("14 in Antigravity the agent has no prefix", "dispatch funnel-reviewer, once" in out, out)
 finally:
     shutil.rmtree(root, ignore_errors=True)
+    shutil.rmtree(bare, ignore_errors=True)
     shutil.rmtree(tree, ignore_errors=True)
 
 print(f"{PASS} passed, {len(FAIL)} failed")

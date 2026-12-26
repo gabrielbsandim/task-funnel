@@ -1,8 +1,8 @@
 {
   "name": "task-funnel",
   "displayName": "Task Funnel",
-  "version": "0.29.0",
-  "description": "A delivery funnel for one repository task, in three lanes by what the change can break: spec, tests before the code on risky paths, the repo's own gates, a review whose findings are checked before anything is fixed, draft pull request. Every path, gate command and board id comes from a per-repo config file, so the same funnel runs on any stack. Ships the scripts that make worktree teardown, gate receipts and board moves deterministic instead of remembered.",
+  "version": "0.30.0",
+  "description": "Give Claude Code a task and get back a reviewed draft pull request. It works in its own worktree, runs your repository's own checks, reproduces every review finding before fixing it, and never merges unless you ask. Money, permissions and stored data take a stricter lane. /task-funnel:review reads the branch you are on with no setup.",
   "author": {
     "name": "Gabriel Sandim",
     "url": "https://github.com/gabrielbsandim"
