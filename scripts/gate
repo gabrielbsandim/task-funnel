@@ -152,14 +152,69 @@ warn_untracked() {
   done < <(git -C "$REPO_ROOT" ls-files -z --others --exclude-standard)
 }
 
-# Only a warning: turning a check off can be the task, but the person has to hear it.
-warn_looser() {
-  local base line
+base_ref() {
+  local base
   base="$("$CFG" get .base)"
   git rev-parse -q --verify "origin/$base" >/dev/null && base="origin/$base"
-  "$BIN_DIR/looser-checks" --base "$base" | head -10 | while IFS= read -r line; do
+  printf '%s' "$base"
+}
+
+# Only a warning: turning a check off can be the task, but the person has to hear it.
+warn_looser() {
+  local line
+  "$BIN_DIR/looser-checks" --base "$(base_ref)" | head -10 | while IFS= read -r line; do
     printf 'looser check   %s (say why in the pull request)\n' "$line" >&2
   done || true
+}
+
+# These rules match how a line looks, not a provider's key, and the Firebase files ship
+# inside the app. What they find is named, and the push goes on.
+LOOKS_LIKE='.RuleID == "generic-api-key" or (.RuleID | startswith("curl-auth"))
+  or (.RuleID == "gcp-api-key" and (.File | test("(^|/)(google-services[.]json|GoogleService-Info[.]plist)$")))'
+
+# Appends what gitleaks finds in one range to the report.
+scan_range() {
+  local part code=0
+  part="$(mktemp)"
+  gitleaks git --redact --no-banner --log-level error --exit-code 9 --report-format json --report-path "$part" \
+    --log-opts "$2" "$REPO_ROOT" >/dev/null 2>&1 || code=$?
+  if [ $code -eq 0 ] || [ $code -eq 9 ]; then cat "$part" >>"$1"
+  else printf 'secret scan    did not run: gitleaks exited %s\n' "$code" >&2; fi
+  rm -f "$part"
+}
+
+# A push publishes every commit, so each one is scanned and not only the last tree. A merge
+# has no diff of its own in `git log -p`: --remerge-diff shows what its author typed into it.
+scan_secrets() {
+  local base fork report where blocking
+  command -v gitleaks >/dev/null || { printf 'secret scan    did not run: gitleaks is not installed\n' >&2; return 0; }
+  base="$(base_ref)"
+  fork="$(git merge-base "$base" HEAD 2>/dev/null)" || {
+    printf 'secret scan    did not run: this checkout shares no commit with %s\n' "$base" >&2
+    return 0
+  }
+  report="$(mktemp)"
+  scan_range "$report" "$fork..HEAD"
+  # Without --no-prefix gitleaks names a file with a resolved conflict b/<path>.
+  if [ -n "$(git rev-list --merges -1 "$fork..HEAD")" ]; then
+    scan_range "$report" "--merges --remerge-diff --no-prefix $fork..HEAD"
+  fi
+  where='"\(.RuleID) in \(.File):\(.StartLine), \(if .Commit == "" then "a merge" else "commit \(.Commit[:8])" end)"'
+  blocking="$(jq -rs "add // [] | .[] | select(($LOOKS_LIKE) | not) | \"secret scan    \" + $where, \"  fingerprint  \(.Fingerprint)\"" "$report")"
+  jq -rs "add // [] | [.[] | select($LOOKS_LIKE) | $where] | unique | (.[:10][] | \"secret scan    only looks like a key: \" + .),
+    (select(length > 10) | \"secret scan    and \(length - 10) more that only look like a key\")" "$report" >&2
+  rm -f "$report"
+  [ -z "$blocking" ] || die "$blocking
+a commit about to be pushed holds a secret. Rewrite that commit, since a later one that
+deletes the line still publishes it, and revoke the key if it ever left this machine.
+A value that is not a secret goes in .gitleaksignore, by the fingerprint above."
+}
+
+check_migrations() {
+  local code=0
+  "$BIN_DIR/migration-check" --base "$(base_ref)" || code=$?
+  [ $code -ne 3 ] || die "a migration of this branch fails, so nothing else ran."
+  [ $code -eq 0 ] || printf 'migration      was not judged: migration-check exited %s\n' "$code" >&2
 }
 
 if [ "${stage:-}" = ship ] && [ $verify -eq 0 ]; then
@@ -169,6 +224,8 @@ $pending
 Commit them, or put them away, then run it again."
   warn_untracked
   warn_looser
+  scan_secrets
+  check_migrations
 fi
 
 # A gate that runs a superset of another, coverage over the plain suite, proves that

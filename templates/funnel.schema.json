@@ -237,7 +237,7 @@
     },
     "prices": {
       "type": "object",
-      "description": "US$ per million tokens by model id substring, for a provider whose rates are not the list price. The longest matching key wins. `cw` and `cr` default to 1.25 and 0.1 times `in`. Read by `kit usage`.",
+      "description": "US$ per million tokens by model id substring, for a provider whose rates are not the list price. The longest matching key wins. `cw` (a write to the 5-minute cache), `cw1h` (to the one-hour cache) and `cr` (a read) default to 1.25, 2 and 0.1 times `in`. Read by `kit usage`.",
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,
@@ -253,6 +253,9 @@
             "type": "number"
           },
           "cw": {
+            "type": "number"
+          },
+          "cw1h": {
             "type": "number"
           },
           "cr": {

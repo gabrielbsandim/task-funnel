@@ -21,7 +21,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kit_paths  # noqa: E402  (needs the path above; the hook runs as a script)
-from shell_text import executed  # noqa: E402
+from shell_text import executed, program  # noqa: E402
 
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec|e2e)/|\.(test|spec)\.[cm]?[jt]sx?$|_test\.(py|go)$|(^|/)test_[^/]+\.py$")
 CODE = re.compile(r"\.(?:[cm]?[jt]sx?|py|go|rb|rs|java|kt|php|swift|cs|vue|svelte)$")
@@ -56,14 +56,54 @@ THRESHOLD_FILE = re.compile(
 # A worktree session writes `git -C <path> push`, so global options may sit before the verb.
 GIT = r"\bgit(?:\s+(?:-[Cc]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+"
 REST = r"\b[^;&|\n]*\s"
+HOOKED = r"(?:push|commit|merge|rebase|pull|am|cherry-pick|revert)"
 # `-n` skips the hook on a commit and is a dry run on a push. Only flags that take no
 # value may sit before it in a cluster, so `-mfinal` is a message.
 NO_VERIFY = re.compile(
-    GIT + r"(?:push|commit)" + REST + r"--no-verify\b"
-    r"|" + GIT + r"commit" + REST + r"-[aeiopqsvz]*n[A-Za-z]*(?=\s|$)"
-    r"|\bgit\s[^;&|\n]*-c\s*core\.hooks[Pp]ath=\S*[^;&|\n]*\s(?:push|commit)\b"
+    GIT + HOOKED + REST + r"--no-veri(?:f|fy)?(?![\w-])"
+    r"|" + GIT + r"am" + REST + r"--no-v(?:e(?:ri?)?)?(?![\w-])"
+    r"|" + GIT + r"(?:commit|am)" + REST + r"-[aeiopqsvz3k]*n[A-Za-z]*(?=\s|$)"
+    r"|\bgit\s[^;&|\n]*-c\s*(?i:core\.hookspath)=\S*[^;&|\n]*\s" + HOOKED + r"\b"
 )
+SWITCHED_OFF = re.compile(r"(?:HUSKY|LEFTHOOK)=(?:0|false)")
+READS = {"--get", "--get-all", "--get-regexp", "get", "--list", "-l", "list"}
+UNSETS = {"--unset", "--unset-all", "unset"}
+HOOKS_FOLDER = re.compile(r"husky|hook|^\$", re.IGNORECASE)
+NO_HOOKS = re.compile(r"^/(?:tmp|dev)(?:/|$)|(?:no|empty|fake|disabled|without)[-_.]?(?:git)?[-_.]?hooks?\b", re.IGNORECASE)
 FORCE_PUSH = re.compile(GIT + r"push" + REST + r"(?:--force(?![\w-])|-[nuvqd46]*f[A-Za-z]*(?=\s|$)|\+[\w@])")
+
+
+def clears_hooks_path(args: list, emptied: bool) -> bool:
+    """`git config` pointing core.hooksPath away from the hooks. Reading it or installing them is not."""
+    key = next((i for i, word in enumerate(args) if word.lower() == "core.hookspath"), None)
+    if key is None or READS & set(args):
+        return False
+    if UNSETS & set(args[:key]):
+        return True
+    values = [word for word in args[key + 1:] if not word.startswith("-")]
+    if not values or re.match(r"[\d&]*[<>]", values[0]):
+        return emptied
+    return bool(NO_HOOKS.search(values[0])) or not HOOKS_FOLDER.search(values[0])
+
+
+def turns_hooks_off(cmd: str) -> bool:
+    """The hooks turned off beside the command and not on it. Only what a shell runs is read:
+    a Dockerfile or an install script may do this for good reason."""
+    for segment in cmd.split("\n"):
+        words = segment.split()
+        ran = program(segment)
+        before = words[:len(words) - len(ran)]
+        if words[:1] == ["export"] and any(SWITCHED_OFF.fullmatch(word) for word in words):
+            return True
+        if not ran or os.path.basename(ran[0]) != "git":
+            continue
+        if any(SWITCHED_OFF.fullmatch(word) for word in before):
+            return True
+        configures = re.match(GIT + r"config\s+(.*)", " ".join(["git", *ran[1:]]))
+        emptied = re.search(r"core\.hookspath (?: |$)", segment, re.IGNORECASE)
+        if configures and clears_hooks_path(configures.group(1).split(), bool(emptied)):
+            return True
+    return False
 
 
 def block(message: str) -> int:
@@ -113,9 +153,9 @@ def check(payload: dict) -> int:
 
     if tool == "Bash":
         cmd = executed(args.get("command") or "")
-        if NO_VERIFY.search(cmd):
+        if NO_VERIFY.search(cmd) or turns_hooks_off(cmd):
             return block(
-                "Blocked: --no-verify. The pre-push hook runs the checks that keep the branch\n"
+                "Blocked: this skips the git hooks. The pre-push hook runs the checks that keep the branch\n"
                 "reviewable, and the fix for a red hook is the failing check. If the hook itself\n"
                 "is broken, say so and stop."
             )

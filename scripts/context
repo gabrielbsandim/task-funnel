@@ -55,15 +55,16 @@ DEFAULT_WINDOW = 1_000_000
 # session ever run, and HOLD is the one verdict that is never actionable.
 #
 # What makes a threshold arguable is payback, not proportion. A turn whose prefix
-# is P tokens pays P x US$ 0.50/M just to read it back. Compacting costs one prefix
-# rewrite, measured at US$ 0.4389 for the turn following a compaction against
+# is P tokens pays P times the read price just to read it back. Compacting costs one
+# prefix rewrite, measured at US$ 0.4389 for the turn following a compaction against
 # US$ 0.1346 for a normal one across 35,583 main-loop turns, so about US$ 0.30
-# extra, and it resets the prefix to roughly 40k. Compacting at P therefore pays
-# for itself in 0.30 / ((P - 40_000) x 0.5e-6) turns:
+# extra at a write price of US$ 6.25/M, and it resets the prefix to roughly 40k.
+# `payback_turns` scales that to the model and cache of the session. On Opus 5.6 with
+# the one-hour cache, compacting at P pays for itself in:
 #
-#     P = 120k    about 8 turns
-#     P = 250k    about 3 turns
-#     P = 400k    under 2 turns
+#     P = 120k    24 turns
+#     P = 250k    about 9 turns
+#     P = 400k    about 5 turns
 #
 # Sessions run into the hundreds of turns, so past 250k the compaction has paid for
 # itself before the next gate finishes. What it does not pay for is a redo, which is
@@ -80,45 +81,48 @@ BANDS_TOKENS = (
 # token count.
 LATE_FREE_PCT = 15
 
-# Per million tokens. Cache write is 1.25x input at the 5-minute TTL, cache read is
-# 0.1x. Keyed by family, then by version, because one family spans list prices three
-# times apart: priced by family alone, a Sonnet 4.6 run reads a third cheaper than it
-# was and an Opus 4.1 run reads a third of what it was.
+def _rate(inp, out, read=0.1):
+    """US$ per million tokens. A write costs 1.25x input on the 5-minute cache and 2x on
+    the one-hour one. `read` is the share of input a cache read costs, by model."""
+    return {"in": inp, "out": out, "cw": round(inp * 1.25, 4), "cw1h": round(inp * 2, 4),
+            "cr": round(inp * read, 4)}
+
+
+# https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-26. A family row is
+# its newest version, which is what a version this table has not met yet most resembles.
 PRICES = {
-    "opus": {"in": 5.0, "out": 25.0, "cw": 6.25, "cr": 0.50},
-    "sonnet": {"in": 2.0, "out": 10.0, "cw": 2.50, "cr": 0.20},
-    "haiku": {"in": 1.0, "out": 5.0, "cw": 1.25, "cr": 0.10},
-    "fable": {"in": 10.0, "out": 50.0, "cw": 12.50, "cr": 1.00},
-    "gemini-pro": {"in": 2.0, "out": 12.0, "cw": 2.50, "cr": 0.20},
-    "gemini-flash": {"in": 0.50, "out": 3.0, "cw": 0.625, "cr": 0.05},
-    "flash_lite": {"in": 0.10, "out": 0.40, "cw": 0.125, "cr": 0.01},
+    "opus": _rate(4.0, 20.0, 0.05),
+    "sonnet": _rate(2.0, 10.0, 0.05),
+    "haiku": _rate(0.10, 0.50),
+    "fable": _rate(8.0, 40.0, 0.025),
+    "gemini-pro": _rate(2.0, 12.0),
+    "gemini-flash": _rate(0.50, 3.0),
+    "flash_lite": _rate(0.10, 0.40),
 }
 
-
-def _rate(inp, out):
-    return {"in": inp, "out": out, "cw": round(inp * 1.25, 4), "cr": round(inp * 0.1, 4)}
-
-
-# (family, major, minor) first, then (family, major), then the family row above.
+# (family, major, minor) first, then (family, major), then the family row above. Minor 0
+# is an id that names no minor.
 VERSIONED = {
-    ("opus", 4, None): _rate(15.0, 75.0),
+    ("opus", 3): _rate(15.0, 75.0),
+    ("opus", 4, 0): _rate(15.0, 75.0),
     ("opus", 4, 1): _rate(15.0, 75.0),
     ("opus", 4): _rate(5.0, 25.0),
-    ("opus", 5, 5): _rate(4.0, 20.0),
+    ("opus", 5, 0): _rate(5.0, 25.0),
     ("sonnet", 3): _rate(3.0, 15.0),
     ("sonnet", 4): _rate(3.0, 15.0),
-    ("opus", 3): _rate(15.0, 75.0),
+    ("sonnet", 5, 0): _rate(2.0, 10.0),
     ("haiku", 3): _rate(0.25, 1.25),
     ("haiku", 3, 5): _rate(0.80, 4.0),
+    ("haiku", 4): _rate(1.0, 5.0),
+    ("fable", 5, 0): _rate(10.0, 50.0),
+    ("fable", 5, 1): _rate(10.0, 50.0, 0.025),
 }
-MODEL_ID = re.compile(r"(opus|sonnet|haiku|fable)-(\d)(?!\d)(?:-(\d{1,2})(?!\d))?")
+# Haiku 5.5 charges the whole request more once its prompt passes this many tokens.
+LONG_PROMPT = 100_000
+LONG_HAIKU = _rate(0.50, 2.50)
+MODEL_ID = re.compile(r"(opus|sonnet|haiku|fable|mythos)-(\d)(?!\d)(?:-(\d{1,2})(?!\d))?")
 # The naming before Claude 4 put the version first: claude-3-5-sonnet-20241022.
 LEGACY_ID = re.compile(r"claude-(\d)(?:-(\d))?-(opus|sonnet|haiku)")
-
-# The default when a request names no model, and the tier this command's own prose
-# quotes. Opus rather than an average: over-reporting a saving is the failure mode
-# that matters here.
-RATES = PRICES["opus"]
 
 # Substring of a model id to a rate, checked before everything above, longest key
 # first. Filled from the repo config's `prices`, for a provider whose rates are not
@@ -136,7 +140,8 @@ def rates_for(model):
         family, major, minor = (
             (hit.group(1), hit.group(2), hit.group(3)) if hit
             else (legacy.group(3), legacy.group(1), legacy.group(2)))
-        major, minor = int(major), int(minor) if minor else None
+        family = "fable" if family == "mythos" else family
+        major, minor = int(major), int(minor or 0)
         for key in ((family, major, minor), (family, major)):
             if key in VERSIONED:
                 return VERSIONED[key]
@@ -153,21 +158,29 @@ def rates_for(model):
     return PRICES["opus"]
 
 
-def cost(u, model=None):
-    """One request's list price, at the tier its own model is billed at.
+def write_rate(rates, u):
+    """What this request pays per million tokens written, on the cache it wrote to."""
+    split = u.get("cache_creation") or {}
+    return rates["cw1h"] if split.get("ephemeral_1h_input_tokens") else rates["cw"]
 
-    A single Opus rate was close enough while every agent inherited the main loop's
-    model. It stopped being close enough in 0.10.0, when the test writer and the
-    reviewer moved to Sonnet: priced as Opus, a Sonnet stage reports about 2.5 times
-    what it costs, which is exactly the number somebody would be reading to decide
-    whether moving it was worth doing.
-    """
-    rates = rates_for(model if model is not None else u.get("_model"))
+
+def rates_at(model, prompt):
+    """The rates of a request whose whole prompt, cached or not, is this many tokens."""
+    rates = rates_for(model)
+    return LONG_HAIKU if rates is PRICES["haiku"] and prompt > LONG_PROMPT else rates
+
+
+def cost(u, model=None):
+    """One request's list price, at the tier its own model is billed at."""
+    read, written = u.get("cache_read_input_tokens", 0), u.get("cache_creation_input_tokens", 0)
+    rates = rates_at(model if model is not None else u.get("_model"), u.get("input_tokens", 0) + read + written)
+    hour = min(written, (u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0)
     return (
         u.get("input_tokens", 0) * rates["in"]
         + u.get("output_tokens", 0) * rates["out"]
-        + u.get("cache_creation_input_tokens", 0) * rates["cw"]
-        + u.get("cache_read_input_tokens", 0) * rates["cr"]
+        + (written - hour) * rates["cw"]
+        + hour * rates["cw1h"]
+        + read * rates["cr"]
     ) / 1e6
 
 
@@ -430,14 +443,14 @@ def band(used, free_pct):
     return BANDS_TOKENS[-1][1], BANDS_TOKENS[-1][2]
 
 
-def payback_turns(used):
+def payback_turns(used, read, write):
     """How many turns of cheaper reads repay one compaction at this prefix.
 
     None when the prefix is already small enough that the arithmetic says nothing:
     below the reset size there is no saving to divide by.
     """
-    saved = (used - 40_000) * 0.5e-6
-    return 0.30 / saved if saved > 0 else None
+    saved = (used - 40_000) * read / 1e6
+    return 0.30 * write / 6.25 / saved if saved > 0 else None
 
 
 def report_fresh(args, who, tag, reqs):
@@ -527,14 +540,17 @@ def main(argv):
     )
     free_pct = max(0, round((args.window - used) * 100 / args.window))
     verdict, advice = band(used, free_pct)
-    payback = payback_turns(used)
+    rates = rates_at(last.get("_model"), used)
+    written = next((u for u in reversed(reqs) if u.get("cache_creation_input_tokens")), last)
+    write = write_rate(rates, written)
+    payback = payback_turns(used, rates["cr"], write)
 
     rewrites = [u for u in reqs if is_rewrite(u)]
     spent = sum(cost(u) for u in reqs)
     burned = sum(cost(u) for u in rewrites)
     # What one rewrite would cost at the current size, which is the number that
     # makes the verdict an argument rather than a preference.
-    at_risk = used * RATES["cw"] / 1e6
+    at_risk = used * write / 1e6
 
     if args.json:
         print(json.dumps({

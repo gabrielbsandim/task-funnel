@@ -189,12 +189,12 @@ def main():
 
     quiet(antigravity=antigravity, banner=(
         f"kit context: {verdict} \u00b7 {data.get('free_pct')}% of the window free \u00b7 "
-        f"a prefix rewrite now would cost about US$ {data.get('one_rewrite_now')} \u00b7 "
+        f"a prefix rewrite now would cost about US$ {data.get('one_rewrite_now') or 0:.2f} \u00b7 "
         f"{'compact at the end of this unit of work' if verdict == 'AT THE NEXT BOUNDARY' else 'run /compact'}"
     ), msg=(
         f"kit context: {verdict}. {data.get('free_pct')}% of the window is free "
         f"({data.get('used'):,} tokens in context), and one prefix rewrite at this size "
-        f"would cost about US$ {data.get('one_rewrite_now')}. {ADVICE[verdict]} "
+        f"would cost about US$ {data.get('one_rewrite_now') or 0:.2f}. {ADVICE[verdict]} "
         f"Tell the user in one clause; do not run /compact yourself, you cannot. "
         f"And whatever the number says, compacting before a long pause is the one that pays most."
     ))

@@ -9,6 +9,8 @@ a subagent's usage is never written into its parent transcript, it lives under
 reports every subagent as free, which is what the first measurement of this
 machine did before the directory was found.
 """
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
@@ -17,6 +19,11 @@ import tempfile
 
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 USAGE = os.path.join(KIT, "scripts", "usage")
+LOADER = importlib.machinery.SourceFileLoader("kit_context", os.path.join(os.path.dirname(USAGE), "context"))
+CONTEXT = importlib.util.module_from_spec(importlib.util.spec_from_loader(LOADER.name, LOADER))
+sys.dont_write_bytecode = True
+LOADER.exec_module(CONTEXT)
+
 PASS, FAIL = 0, 0
 
 
@@ -103,8 +110,8 @@ with tempfile.TemporaryDirectory() as cfg:
 with tempfile.TemporaryDirectory() as cfg:
     build(cfg, SESSION, [row("r1", "m1", 100, model=None)], [])
     got = run(cfg, "--session", SESSION)
-    check("a request naming no model is priced as Opus", round(got["main"]["cost"], 6),
-          round(100 * 25 / 1e6, 6))
+    check("a request naming no model is priced as the newest Opus", round(got["main"]["cost"], 6),
+          round(100 * 20 / 1e6, 6))
 
 # --since and --until cut on the request's own day, not on the file's. A session that
 # spans a release is the ordinary case, and a whole-file filter would put all of it
@@ -217,6 +224,28 @@ for model, rate in (("claude-sonnet-4-6", 15), ("us.anthropic.claude-sonnet-4-6"
         check("%s is priced at its own version" % model, round(got["main"]["cost"], 6),
               round(100 * rate / 1e6, 6))
 
+# Reads and writes have their own multipliers, and a session on the one-hour cache pays
+# 2x input to write, not 1.25x.
+for model, inp, out, read in (
+        ("claude-opus-5-6", 4, 20, 0.20), ("claude-opus-5-5", 4, 20, 0.20), ("claude-opus-5-7", 4, 20, 0.20),
+        ("claude-opus-5", 5, 25, 0.50), ("claude-opus-4-8", 5, 25, 0.50),
+        ("claude-sonnet-5-6", 2, 10, 0.10), ("claude-sonnet-5", 2, 10, 0.20),
+        ("claude-haiku-4-5-20251001", 1, 5, 0.10), ("claude-fable-5-2", 8, 40, 0.20),
+        ("claude-mythos-5-2", 8, 40, 0.20), ("claude-fable-5-1", 10, 50, 0.25), ("claude-fable-5", 10, 50, 1.0)):
+    million = {"input_tokens": 10**6, "output_tokens": 10**6, "cache_read_input_tokens": 10**6}
+    check("%s: input, output and read" % model, round(CONTEXT.cost(million, model), 4), round(inp + out + read, 4))
+    check("%s: a write with no split is the 5-minute one" % model,
+          round(CONTEXT.cost({"cache_creation_input_tokens": 10**6}, model), 4), round(inp * 1.25, 4))
+    check("%s: a one-hour write" % model, round(CONTEXT.cost({
+        "cache_creation_input_tokens": 10**6,
+        "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 10**6}}, model), 4),
+          round(inp * 2.0, 4))
+
+for prompt, inp, out in ((100_000, 0.10, 0.50), (100_001, 0.50, 2.50)):
+    check("Haiku 5.5 with a prompt of %d" % prompt, round(CONTEXT.cost(
+        {"input_tokens": 1, "cache_read_input_tokens": prompt - 1, "output_tokens": 1000}, "claude-haiku-5-5"), 8),
+        round((inp + (prompt - 1) * inp * 0.1 + 1000 * out) / 1e6, 8))
+
 # A repo on a contract that is not the list names its rates once, in its config.
 with tempfile.TemporaryDirectory() as cfg, tempfile.TemporaryDirectory() as repo:
     os.makedirs(os.path.join(repo, ".claude"))
@@ -227,6 +256,12 @@ with tempfile.TemporaryDirectory() as cfg, tempfile.TemporaryDirectory() as repo
     check("a price in the repo config overrides the list", round(got["main"]["cost"], 6),
           round(100 * 7 / 1e6, 6))
     check("and the scope says an override was applied", "override" in got["scope"], True)
+    message = {"id": "w1", "model": "claude-sonnet-5", "usage": {
+        "input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 100,
+        "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 100}}}
+    build(cfg, SESSION, [json.dumps({"type": "assistant", "requestId": "w1", "message": message})], [])
+    got = run(cfg, "--session", SESSION, "--project", repo)
+    check("an overridden model pays the one-hour write too", round(got["main"]["cost"], 6), round(100 * 2 / 1e6, 6))
 
 # The harness writes the agent type beside each subagent transcript. It is exact, so
 # a funnel agent whose prompt names no stage is still billed to its stage.
