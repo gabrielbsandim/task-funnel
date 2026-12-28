@@ -59,10 +59,9 @@ The trivial lane never creates an issue.
 ## 2. The spec
 
 **Direct**: one line, the acceptance a test can check, said with the lane. Nothing else is
-written or shown before the code. For a bug it is the test that reproduces it. The tests cover
-the inputs likeliest to break it, a hostile one included. This lane is meant to be quick: read
-every file you need in one command, write the code with its tests in the next, and chain the
-gate, the commit and `kit review`.
+written or shown before the code. For a bug it is the test that reproduces it. This lane is
+meant to be quick: read every file you need in one command, write the code with its tests in the
+next, and chain the gate, the commit and `kit review`.
 
 For a screen, on either lane, read `screen.md` now. On the risk lane the spec names the sibling
 screen, the components and the tokens.
@@ -95,8 +94,16 @@ kit worktree add <issue, or 0> <slug> --kind <feature|bug|refactor|chore>
 It branches from the base and moves the issue to in progress. A slice that needs one not
 merged yet adds `--from <branch or commit>`, and its reviews `--base <the same>`.
 
-- **Risk**: first one test per criterion and per likely break, each failing for the reason
-  its criterion names. Then the code that makes them pass. A pure refactor pins today's
+- **Each test earns its place.** Before writing one, name the one-line mistake in this code that
+  only it would catch: a flipped condition, a limit off by one, a dropped field, a missing call.
+  No such mistake, no test. The same path with other values is one table test, and a table row
+  that repeats a branch already covered is left out. Go through the module's conditions, limits
+  and returned fields: each one that decides something has a test that reads the exact result.
+  Then look where a one-line mistake is not the risk: the payload the outside service really
+  sends, the same event arriving twice or out of order, the other code that reads or writes this
+  same data. Assert what comes out, not that a mock was called, unless the call is the outcome.
+- **Risk**: first the tests, each criterion with its own, failing for the reason the criterion
+  names. Then the code that makes them pass. A pure refactor pins today's
   behaviour instead: its tests pass before and after.
 - **A committed test that has to change** is named in the report, with why.
 - **A bug** is fixed where it lives, and its test is run red before the fix.
