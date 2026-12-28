@@ -62,6 +62,22 @@ review better than a good request does: it makes that request every time, with t
 Median 90 seconds a commit, 6 minutes the longest. Of the 9 serious ones, 8 were proven with a test that fails without the
 piece, and one was not. The final version was run again on 20 of the 48, with the same lists. What is not listed is not proven safe.
 
+## Fewer tests that catch more
+
+Ten modules of a private project, each just before a later fix, with its test file removed. Claude (Opus 5.6) wrote the
+tests again, once with the rule of 0.31.0 and once with the rule that replaces it: name the one-line mistake only this
+test would catch, or do not write it. Then one-line mistakes were made in each module (Stryker, texts left out).
+
+| Rule | Mistakes caught | Test blocks | Cases run | Lines of test | US$ a module |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| 0.31.0 | 1,519 of 1,686 (90.1%) | 383 | 588 | 5,604 | 1.25 |
+| **new** | **1,550 of 1,693 (91.6%)** | **182** | **368** | **4,084** | 1.22 |
+
+The pass rule was written before the first run: more caught, with fewer blocks and fewer lines. On the 1,605 mistakes
+possible in both versions of the code it is 90.1% against 92.3%. One run for each rule and module, so the gain in mistakes
+caught is small and may move; the cut in tests held in all ten. The new rule did **not** find more of the ten real bugs
+fixed later: 2, against 3 with the old one. The task was testing code that already existed, not writing a change.
+
 ## What it does not do
 
 - **Safer code than Claude alone: not proven.** On 38 tasks of the SusVibes security benchmark, version
