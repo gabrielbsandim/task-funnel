@@ -6,6 +6,8 @@
 Every literal a guard looks for is assembled at runtime so this test file stays
 writable under the plugin's own hooks and passes the repository's em dash check.
 """
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -99,6 +101,7 @@ with tempfile.TemporaryDirectory() as out:
 
     task_text = "".join(open(os.path.join(bundle, "skills", "task", name), encoding="utf-8").read()
                         for name in ("SKILL.md", "premise.md", "screen.md"))
+    colliding_aliases = ("view_file", "write_to_file", "replace_file_content")
     for agent_name, want_model, want_mcp in (
         ("funnel-reviewer", "pro", "false"),
         ("funnel-verifier", "flash", "false"),
@@ -107,9 +110,29 @@ with tempfile.TemporaryDirectory() as out:
         check(f"{agent_name} model is {want_model}", f"\nmodel: {want_model}\n" in agent_text, agent_text[:300])
         check(f"{agent_name} inheritMcp is {want_mcp}", f"\ninheritMcp: {want_mcp}\n" in agent_text, agent_text[:300])
         check(f"{agent_name} gets no write tools", "write_file" not in agent_text and "edit_file" not in agent_text)
+        check(f"{agent_name} keeps read_file", "  - read_file\n" in agent_text, agent_text[:300])
+        check(
+            f"{agent_name} omits colliding legacy tool aliases",
+            not any(f"  - {bad}\n" in agent_text for bad in colliding_aliases),
+            agent_text[:300],
+        )
         check(f"bundled SKILL.md names {agent_name} without the plugin prefix",
               f"task-funnel:{agent_name}" not in task_text)
     check("the bundle's skill keeps the agent it dispatches", "`funnel-verifier`" in task_text)
+
+    loader = importlib.machinery.SourceFileLoader("export_antigravity", EXPORT)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    export_mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(export_mod)
+    mapped, _ = export_mod.map_tools(["Read", "Write", "Edit", "Grep", "Glob", "Bash"])
+    for want in ("read_file", "write_file", "edit_file", "run_command", "manage_task", "send_message"):
+        check(f"map_tools keeps canonical {want}", want in mapped, mapped)
+    check(
+        "map_tools omits colliding legacy aliases",
+        not any(bad in mapped for bad in colliding_aliases),
+        mapped,
+    )
+    check("map_tools returns no duplicates", len(mapped) == len(set(mapped)), mapped)
 
     for skill_dir in os.listdir(os.path.join(bundle, "skills")):
         sp = os.path.join(bundle, "skills", skill_dir, "SKILL.md")
