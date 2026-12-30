@@ -54,7 +54,7 @@ What this does not show:
   40 findings of the first time. So "36 against 36" is not proof of a tie, and "a second reader would add 6"
   may be what any second run adds ([#25](https://github.com/gabrielbsandim/task-funnel/issues/25)).
 - That one reader wins on every kind of finding. The 41 are all bugs, about 1.6 a change. On those 8 changes, with
-  5 known findings each and more than half of them weak tests, false sentences or broken conventions,
+  about 5 known findings a change and more than half of them weak tests, false sentences or broken conventions,
   specialised readers found 21 of 40 and one reader 7, at US$ 13.70 against 5.17. That key came from specialised
   readers, so it favours them.
 - The five-reader row is the code of this repository just before the change, a little ahead of the
