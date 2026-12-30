@@ -44,6 +44,8 @@ earlier reviews had already found:
 | the last build before the rewrite, a little ahead of 0.25.0 (five specialised readers, Opus 5.5) | 19 of 41 | 2.69 | 1.7 |
 | `/code-review high` (Opus 5.5, without the spec) | 26 of 41 | 1.41 | 4.6 |
 
+One run each, so the same 36 twice is not proof that the two models are equal:
+[what a single run does not show](evidence.md#the-review-26-real-changes-measured-on-2026-12-24).
 The first two rows are the reader alone, without the verifier or the spec's own cost. The test counts
 bugs only: the old readers reported more false documentation (43 claims against 17, not verified).
 The reviewer file that ships ran on six of the 26 commits: 16 of 17 known bugs, against 14 for the
