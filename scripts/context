@@ -186,7 +186,7 @@ def cost(u, model=None):
 
 def slug_for(path):
     """The directory name Claude Code derives from a working directory."""
-    return "-" + path.strip("/").replace("/", "-")
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
 
 
 SUBAGENT_MARK = "Created the following subagents:"

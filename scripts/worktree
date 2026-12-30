@@ -22,14 +22,50 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 # du over 27 checkouts of 1.3 GB each is 18 seconds of I/O on a spinning-plate
 # WSL mount, and the size only matters when the point is reclaiming disk.
 FAST="${FUNNEL_FAST:-0}"
-size_of() { [ "$FAST" = 1 ] && { printf '  -   '; return; }; du -sh "$1" 2>/dev/null | cut -f1; }
+size_of() { [ "$FAST" = 1 ] && { printf '  -   '; return; }; du -sh "$1" 2>/dev/null | cut -f1 || true; }
 
-main_root() { git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir | xargs dirname; }
+main_root() {
+  local common
+  common="$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir)" || return 1
+  dirname "$common"
+}
 
-# Everything git knows about the worktrees, one record per line.
+# Everything git knows about the worktrees, one "<branch> <path>" per line: a path may
+# hold a space and a branch may not.
 each_worktree() {
-  git -C "$REPO_ROOT" worktree list --porcelain \
-    | awk '/^worktree /{p=$2} /^branch /{sub("refs/heads/","",$2); print p" "$2} /^detached/{print p" DETACHED"}'
+  local line path=""
+  git -C "$REPO_ROOT" worktree list --porcelain | while IFS= read -r line; do
+    case "$line" in
+      "worktree "*) path="${line#worktree }" ;;
+      "branch "*) printf '%s %s\n' "${line#branch refs/heads/}" "$path" ;;
+      detached) printf 'DETACHED %s\n' "$path" ;;
+    esac
+  done
+}
+
+branch_at() {
+  local rec
+  each_worktree | while IFS= read -r rec; do
+    [ "${rec#* }" != "$1" ] || printf '%s\n' "${rec%% *}"
+  done
+}
+
+# By the issue number its branch carries, or by the path of a folder that is gone.
+worktrees_for() {
+  local rec
+  each_worktree | while IFS= read -r rec; do
+    case "${rec%% *}" in
+      */"$1"-*|*-"$1") printf '%s\n' "${rec#* }"; continue ;;
+    esac
+    [ "${rec#* }" != "$1" ] || printf '%s\n' "$1"
+  done
+}
+
+# A commit made on this branch, and not one that a merge or a creation brought in.
+has_own_commit() {
+  local moves
+  moves="$(git -C "$1" reflog show --format=%gs "refs/heads/$2" -- 2>/dev/null)" || return 1
+  grep -E '^(commit|cherry-pick|am|revert)[ :(]' <<<"$moves" >/dev/null
 }
 
 # FINISHED means every commit and every edit in this worktree is provably
@@ -48,6 +84,12 @@ each_worktree() {
 #      nothing either: KEEP, and say why.
 state_of() {
   local path="$1" branch="$2"
+  if [ ! -d "$path" ]; then
+    # Its record is the only name a detached commit has left.
+    [ "$branch" = DETACHED ] && { printf 'KEEP detached head, and its folder is gone'; return; }
+    printf 'GONE the folder was deleted, the branch is intact'
+    return
+  fi
   [ -n "$(git -C "$path" status --porcelain 2>/dev/null)" ] && { printf 'KEEP uncommitted changes'; return; }
   [ "$branch" = DETACHED ] && { printf 'KEEP detached head'; return; }
 
@@ -56,10 +98,10 @@ state_of() {
     # created seconds ago looks like, and it is indistinguishable from one that was
     # abandoned before the first commit. `gc` runs at ship now, so guessing here
     # would delete the worktree another session is still setting up. A head that is
-    # behind the tip and never moved since its branch was created is the same thing
-    # after somebody else merged: the reflog then holds the creation entry alone.
+    # behind the tip and never had a commit of its own is the same thing after somebody
+    # else merged, even when it was brought up to date in between.
     if [ "$(git -C "$path" rev-parse HEAD)" = "$(git -C "$path" rev-parse "origin/$BASE" 2>/dev/null)" ] \
-      || [ "$(git -C "$path" reflog show "$branch" 2>/dev/null | grep -c .)" = 1 ]; then
+      || ! has_own_commit "$path" "$branch"; then
       printf 'KEEP nothing of its own yet, so it cannot be told apart from a worktree just created'
       return
     fi
@@ -213,28 +255,28 @@ case "$cmd" in
     [ -n "$target" ] || target="$PWD"
     if [ ! -d "$target" ]; then
       # Accept an issue number and find the worktree whose branch carries it.
-      found="$(each_worktree | awk -v n="$target" '$2 ~ ("/" n "-") || $2 ~ ("-" n "$") {print $1}')"
+      found="$(worktrees_for "$target")"
       [ -n "$found" ] || die "no worktree matches \"$target\""
       case "$found" in *$'\n'*) die "issue $target has more than one worktree, name the path:"$'\n'"$found" ;; esac
       target="$found"
     fi
-    target="$(cd "$target" && pwd)"
+    [ ! -d "$target" ] || target="$(cd "$target" && pwd)"
     [ "$target" = "$(main_root)" ] && die "that is the main checkout, not a worktree"
-    state="$(state_of "$target" "$(each_worktree | awk -v p="$target" '$1==p{print $2}')")"
+    branch="$(branch_at "$target")"
+    state="$(state_of "$target" "$branch")"
     case "$state" in
       KEEP*) [ -n "$force" ] || die "refusing: $state (pass --force if you mean it)" ;;
     esac
     size="$(size_of "$target")"
-    branch="$(each_worktree | awk -v p="$target" '$1==p{print $2}')"
     if [ $dry -eq 1 ]; then
       printf 'would remove %s (%s) [%s]\n' "$target" "$size" "$state"
-      printf 'recreate with: git worktree add %s %s\n' "$target" "$branch"
+      printf 'recreate with: git worktree add %q %s\n' "$target" "$branch"
       exit 0
     fi
     git -C "$(main_root)" worktree remove ${force:+--force} "$target"
     printf 'removed %s (%s freed) [%s]\n' "$target" "$size" "$state"
     # The branch is untouched, so print the one command that undoes this.
-    printf 'the branch is intact; recreate with: git worktree add %s %s\n' "$target" "$branch"
+    printf 'the branch is intact; recreate with: git worktree add %q %s\n' "$target" "$branch"
     ;;
 
   gc)
@@ -246,13 +288,13 @@ case "$cmd" in
     REPO_ROOT="$(main_root)"; cd "$REPO_ROOT"
     total=0 removed=0
     while IFS= read -r rec; do
-      path="${rec%% *}"; branch="${rec##* }"
+      path="${rec#* }"; branch="${rec%% *}"
       [ "$path" = "$(main_root)" ] && continue
       total=$((total + 1))
       state="$(state_of "$path" "$branch")"
       size="$(size_of "$path")"
       case "$state" in
-        FINISHED*)
+        FINISHED*|GONE*)
           verb='would rm'
           if [ $yes -eq 1 ]; then
             verb='failed  '
@@ -263,7 +305,6 @@ case "$cmd" in
         *) printf 'keep     %-40s %6s  %s\n' "$(basename "$path")" "$size" "$state" ;;
       esac
     done < <(each_worktree)
-    git -C "$REPO_ROOT" worktree prune
     if [ $yes -eq 1 ]; then
       printf '\n%s of %s removed\n' "$removed" "$total"
     else
@@ -274,7 +315,7 @@ case "$cmd" in
   list)
     [ "${1:-}" = --fast ] && FAST=1
     while IFS= read -r rec; do
-      path="${rec%% *}"; branch="${rec##* }"
+      path="${rec#* }"; branch="${rec%% *}"
       size="$(size_of "$path")"
       if [ "$path" = "$(main_root)" ]; then
         printf '%-40s %6s  main checkout\n' "$(basename "$path")" "$size"

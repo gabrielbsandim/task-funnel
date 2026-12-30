@@ -13,6 +13,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -169,7 +170,7 @@ with tempfile.TemporaryDirectory() as cfg:
 # 0.15.0 the environment won, so a question about one project was answered with the
 # caller's own session, whatever directory the flag named.
 with tempfile.TemporaryDirectory() as cfg, tempfile.TemporaryDirectory() as repo:
-    project = os.path.join(cfg, "projects", "-" + repo.strip("/").replace("/", "-"))
+    project = os.path.join(cfg, "projects", re.sub(r"[^A-Za-z0-9]", "-", repo))
     os.makedirs(project)
     for name, out_tokens, branch in (("aaaa0000", 100, "fix/a-1"), ("bbbb0000", 300, "feat/b-2")):
         with open(os.path.join(project, name + ".jsonl"), "w") as fh:
@@ -187,9 +188,10 @@ with tempfile.TemporaryDirectory() as cfg, tempfile.TemporaryDirectory() as repo
     check("--by-session rows add up to the whole",
           sum(s["output"] for s in got["sessions"]), got["main"]["output"])
 
-# A pull request spans sessions, so its cost is the sum over its branch.
-with tempfile.TemporaryDirectory() as cfg, tempfile.TemporaryDirectory() as repo:
-    project = os.path.join(cfg, "projects", "-" + repo.strip("/").replace("/", "-"))
+# A pull request spans sessions, so its cost is the sum over its branch. Claude Code names
+# the folder of a project with a dash for every character that is not a letter or a digit.
+with tempfile.TemporaryDirectory() as cfg, tempfile.TemporaryDirectory(prefix="a.b@c d_") as repo:
+    project = os.path.join(cfg, "projects", re.sub(r"[^A-Za-z0-9]", "-", repo))
     os.makedirs(project)
     for name, out_tokens, read, branch in (("aaaa0000", 100, 900, "fix/a-1"),
                                            ("bbbb0000", 300, 0, "fix/a-1"),

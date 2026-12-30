@@ -108,8 +108,8 @@ def commit_in(path, text):
 
 def run(work, env, *args):
     e = dict(os.environ)
-    e.update(env)
     e["FUNNEL_FAST"] = "1"
+    e.update(env)
     out = subprocess.run([WORKTREE] + list(args), cwd=work, capture_output=True, text=True, env=e)
     return out.stdout + out.stderr, out.returncode
 
@@ -124,7 +124,51 @@ def state_line(output, name):
     return ""
 
 
+def spaces_and_deleted_folders():
+    root = os.path.realpath(tempfile.mkdtemp(prefix="kit-wt space-"))
+    try:
+        work, old_main = build(root)
+        bindir = os.path.join(root, "scripts")
+        fake_gh(bindir, {})
+        env = {"PATH": bindir + os.pathsep + os.environ["PATH"]}
+
+        out, rc = run(work, env, "add", "5", "first")
+        check("add puts the worktree beside a repository with a space in its path",
+              (rc, os.path.isdir(os.path.join(root, "wt-5"))), (0, True))
+        out, rc = run(work, env, "rm", "5", "--dry-run", "--force")
+        check("rm finds it by its issue", (rc, "would remove " + os.path.join(root, "wt-5") in out), (0, True))
+
+        gone = add_worktree(work, root, "feat/30-gone", old_main)
+        loose = os.path.join(root, "loose")
+        git(work, "worktree", "add", "-q", "--detach", loose, "origin/main")
+        landed = add_worktree(work, root, "landed", old_main)
+        commit_in(landed, "landed\n")
+        git(landed, "reset", "-q", "--hard", old_main)
+        shutil.rmtree(gone)
+        shutil.rmtree(loose)
+
+        def registered(path):
+            return "worktree " + path + "\n" in git(work, "worktree", "list", "--porcelain")
+
+        for fast in ("1", "0"):
+            out, rc = run(work, dict(env, FUNNEL_FAST=fast), "list")
+            check("list shows a deleted folder and the ones after it, FUNNEL_FAST=" + fast,
+                  (rc, "GONE" in state_line(out, "30-gone"), "FINISHED" in state_line(out, "landed")), (0, True, True))
+        out, rc = run(work, env, "gc")
+        check("gc without --yes keeps the record of a deleted folder", (rc, registered(gone)), (0, True))
+        out, rc = run(work, env, "rm", "30", "--dry-run")
+        check("rm takes a deleted folder by its issue", (rc, "would remove" in out), (0, True))
+        out, rc = run(work, env, "gc", "--yes")
+        check("gc --yes drops the record and goes on",
+              (rc, registered(gone), os.path.isdir(landed), "2 of 4 removed" in out), (0, False, False, True))
+        check("and keeps the branch", "feat/30-gone" in git(work, "branch"), True)
+        check("a deleted detached worktree is kept, its commits have no other name", registered(loose), True)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def main():
+    spaces_and_deleted_folders()
     root = tempfile.mkdtemp(prefix="kit-wtstate-")
     try:
         work, old_main = build(root)
@@ -136,8 +180,12 @@ def main():
         behind = add_worktree(work, root, "behind", old_main)
         # landed: had a commit of its own, and the base has it now.
         landed = add_worktree(work, root, "landed", old_main)
-        git(landed, "merge", "-q", "--ff-only", "origin/main~0")
+        commit_in(landed, "landed\n")
         git(landed, "reset", "-q", "--hard", old_main)
+        # followed: no commit of its own, brought up to date once, and then the base moved on.
+        followed = add_worktree(work, root, "followed", old_main)
+        git(followed, "merge", "-q", "--ff-only", "origin/main")
+        git(followed, "reset", "-q", "--hard", old_main)
         # merged-ahead: commits made after the merge.
         merged_ahead = add_worktree(work, root, "merged-ahead", "origin/main")
         oid_old_merge = commit_in(merged_ahead, "landed part\n")
@@ -184,7 +232,9 @@ def main():
               state_line(out, "fresh"), "KEEP nothing of its own yet", contains)
         check("one just created stays when the base moves on",
               state_line(out, "behind"), "KEEP nothing of its own yet", contains)
-        check("one that moved and is in the base is finished",
+        check("one that only followed the base is kept",
+              state_line(out, "followed"), "KEEP nothing of its own yet", contains)
+        check("one that had a commit and is in the base is finished",
               state_line(out, "landed"), "FINISHED head is in main", contains)
         check("commits past a merged pull request are kept",
               state_line(out, "merged-ahead"), "KEEP 1 commit(s) past the head pr #15 merged", contains)

@@ -84,7 +84,7 @@ names the keys nothing reads any more (`lenses`, whose documents belong in `revi
 
 | Command | What it does |
 | --- | --- |
-| `kit worktree add/rm/gc` | `add` creates the branch and worktree from the config, runs its setup and moves the issue to in progress. `--from <branch or commit>` stacks it on work not merged yet, and a second slice of one issue gets its own folder. `gc` removes only what it can prove is finished, and says why it kept the rest. |
+| `kit worktree add/rm/gc` | `add` creates the branch and worktree from the config, runs its setup and moves the issue to in progress. `--from <branch or commit>` stacks it on work not merged yet, and a second slice of one issue gets its own folder. `gc` removes only what it can prove is finished, drops the record of a folder somebody deleted, and says why it kept the rest. |
 | `kit lane [file...]` | `risk` when a file matches `risk.paths`, with the match; `direct` otherwise. With no files it reads the branch's diff. |
 | `kit gate <stage>` | runs the stage's gates. `ship` refuses while a tracked file has uncommitted changes, before the gates or left by one of them, because the push would not send them, and names up to 10 forgotten new files. It also prints, without stopping, each line of the branch that switches a check off, lowers a coverage limit or drops a gate from the ship stage. Then it scans every commit of the branch with `gitleaks`: a provider's key stops it, a line that only looks like one is named, and a value that is no secret goes in `.gitleaksignore`. When the branch touched a Prisma migration on PostgreSQL, it applies all of them to an empty database and stops if one of the branch's own fails; an edit to a migration already on the base is named. A receipt keyed by the working tree's SHA means the same code is never checked twice, the pre-push hook included: `kit gate --verify ship >/dev/null 2>&1 && exit 0` at its top. `gateJobs` runs independent gates at once, `exclusive` keeps one alone, and `covers` names the gates another one proves. |
 | `kit review` | the one review dispatch, with the diff in a file. It takes the lane from `risk.paths`, reads a stacked slice alone with `--base <its parent>`, counts one round per reviewed head, and exits 3 past the lane's cap; only `--reset-rounds` clears the count. Two pull requests once ran 21 and 25 rounds under a cap that was only written down. |
@@ -191,8 +191,8 @@ Eight are registered, each protecting a property the funnel depends on:
   and, since 0.9.2, `.claude.json` and `.mcp.json`: both hold an `env` block per
   MCP server, which is where a token lands when a server is registered with
   an `--env` flag, and a real HubSpot private-app token was found sitting in
-  plain text in one of them, outside every deny rule. `grep -c`, `grep -l` and
-  `wc -l` still pass, because a count reveals no value. Some repositories are ones
+  plain text in one of them, outside every deny rule. `grep -c`, `grep -l`, `grep -q` and
+  `wc -l` still pass, because none of them prints a value. Some repositories are ones
   where you want the agent to read and edit `.env` files: `kit env-access open`, run
   by you, lets `.env*` through in that repository only, and the agent's own attempt to
   run it is refused. `.claude.json` and `.mcp.json` stay covered either way, and a

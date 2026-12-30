@@ -35,6 +35,7 @@ SKIP = re.compile(
     r"|\b(?:xit|xdescribe|fit|fdescribe)\s*\("
     r"|@(?:pytest\.mark\.|unittest\.)?skip\b"
     r"|@pytest\.mark\.skipif\s*\(\s*(?:True|1)\b"
+    r"|@(?:unittest\.)?skip(?:If\s*\(\s*(?:True|1)|Unless\s*\(\s*(?:False|0))\b"
     r"|@pytest\.mark\.xfail\b"
     r"|\bt\.Skip\s*\("
 )
@@ -58,11 +59,12 @@ GIT = r"\bgit(?:\s+(?:-[Cc]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+"
 REST = r"\b[^;&|\n]*\s"
 HOOKED = r"(?:push|commit|merge|rebase|pull|am|cherry-pick|revert)"
 # `-n` skips the hook on a commit and is a dry run on a push. Only flags that take no
-# value may sit before it in a cluster, so `-mfinal` is a message.
+# value may sit before it in a cluster, so `-mfinal` is a message. In a file the command
+# may end at a quote or a bracket.
 NO_VERIFY = re.compile(
     GIT + HOOKED + REST + r"--no-veri(?:f|fy)?(?![\w-])"
     r"|" + GIT + r"am" + REST + r"--no-v(?:e(?:ri?)?)?(?![\w-])"
-    r"|" + GIT + r"(?:commit|am)" + REST + r"-[aeiopqsvz3k]*n[A-Za-z]*(?=\s|$)"
+    r"|" + GIT + r"(?:commit|am)" + REST + r"-[aeiopqsvz3k]*n[A-Za-z]*(?=[\s\"'`;&|)\\]|$)"
     r"|\bgit\s[^;&|\n]*-c\s*(?i:core\.hookspath)=\S*[^;&|\n]*\s" + HOOKED + r"\b"
 )
 SWITCHED_OFF = re.compile(r"(?:HUSKY|LEFTHOOK)=(?:0|false)")
@@ -116,7 +118,7 @@ def check_edit(path: str, new_text: str, old_text: str) -> int:
     if kit_paths.is_own_test(path):
         return 0
 
-    if not PROSE.search(path) and NO_VERIFY.search(new_text) and not NO_VERIFY.search(old_text):
+    if not PROSE.search(path) and len(NO_VERIFY.findall(new_text)) > len(NO_VERIFY.findall(old_text)):
         return block(
             "Blocked: --no-verify in a file. The pre-push hook is a gate, not an obstacle."
         )
