@@ -70,7 +70,8 @@ ALLOW = [
     r"--env-file[= ]",
     r"dotenv\s+-e",
     r"DOTENV_CONFIG_PATH=",
-    # -c, -l and -L all suppress the matched line, so they reveal no value. The flag is
+    # -c, -l, -q and grep's -L all suppress the matched line, so they reveal no value, while
+    # ripgrep's -L follows links. A letter that takes a value ends the cluster. The flag is
     # matched anywhere in a short cluster because `grep -rl` is how the list actually gets
     # asked for, and `grep\s+-l\b` did not match it: the allowance existed and the command
     # blocked anyway. Uppercase -C is context and is deliberately not in the class.
@@ -78,8 +79,9 @@ ALLOW = [
     # Only other flags may sit between the tool and the flag. An earlier version wrote the
     # gap as `[^|;&]*?`, which let `grep $(cat .env) -l x` satisfy the allowance and read
     # the file through the substitution the allowance was never about.
-    r"\b" + GREP + r"\b(\s+-[A-Za-z-]+)*\s+-[A-Za-z]*[clL][A-Za-z]*\b",
-    r"\b" + GREP + r"\b(\s+-[A-Za-z-]+)*\s+--(count|files-with-matches|files-without-match)\b",
+    r"\b(?:grep|egrep|fgrep)\b(\s+-[A-Za-z-]+)*\s+-(?:(?![ABCDdefm])[A-Za-z])*[clLq][A-Za-z]*\b",
+    r"\brg\b(\s+-[A-Za-z-]+)*\s+-(?:(?![ABCEMTdefgjmrt])[A-Za-z])*[clq][A-Za-z]*\b",
+    r"\b" + GREP + r"\b(\s+-[A-Za-z-]+)*\s+--(count|files-with-matches|files-without-match|quiet|silent)\b",
     r"\bwc\s+(-[A-Za-z]+\s+)*-[A-Za-z]*l\b",
 ]
 # A substitution runs its own command with its own output, so an allowance granted to the
@@ -87,12 +89,12 @@ ALLOW = [
 SUBSTITUTION = r"\$\(|`|<\("
 
 
-# `executed` drops a quoted word with a space in it, and a path can be one.
-SPACED_PATH = re.compile(r"[\"']([^\"'\n]*\s[^\"'\n]*/[^\"'\s/]+)[\"']")
 EXCLUDE = re.compile(r"\s(?:--exclude(?:-dir)?[= ]|(?:-g|--glob)[= ]!)\S+")
-# grep flags whose value is the next word, and the ones whose value is the pattern.
-GREP_VALUED = re.compile(r"^(?:-[A-Za-z]*[ABCmf]|--(?:include|max-count|context|file|glob|type)|-[gt])$")
-GREP_PATTERN = re.compile(r"^(?:-[A-Za-z]*e|--regexp)$")
+# grep flags that take a value, glued to it or in the next word.
+VALUED = re.compile(r"-[A-Za-z]*?([ABCDdefm])(.*)")
+RG_VALUED = re.compile(r"-[A-Za-z]*?([ABCEMTdefgjmrt])(.*)")
+LONG_VALUED = {"--regexp", "--file", "--include", "--max-count", "--context", "--after-context",
+               "--before-context", "--glob", "--iglob", "--type", "--type-not", "--replace"}
 
 
 def segments(cmd: str) -> list:
@@ -101,8 +103,16 @@ def segments(cmd: str) -> list:
     ALLOW used to be tested against the whole command, so `grep -l x && cat .env`
     presented one allowed clause and carried a second that read the file.
     """
-    joined = SPACED_PATH.sub(lambda m: re.sub(r"\s", "_", m.group(1)), cmd)
-    return [EXCLUDE.sub(" ", s) for s in executed(joined).split("\n")]
+    return [EXCLUDE.sub(" ", s) for s in executed(cmd, whole=True).split("\n")]
+
+
+def valued(word: str, ripgrep: bool) -> tuple:
+    """The flag in this word that takes a value, and whether the value is glued to it."""
+    if word.startswith("--"):
+        name, glued, _ = word.partition("=")
+        return (name, bool(glued)) if name in LONG_VALUED else ("", False)
+    found = (RG_VALUED if ripgrep else VALUED).fullmatch(word)
+    return ("-" + found.group(1), bool(found.group(2))) if found else ("", False)
 
 
 def without_pattern(segment: str) -> str:
@@ -110,22 +120,29 @@ def without_pattern(segment: str) -> str:
     words = segment.split()
     if not words or not re.fullmatch(GREP, os.path.basename(words[0])):
         return segment
-    named = any(GREP_PATTERN.match(w) or w.startswith("--regexp=") for w in words)
-    kept, index = words[:1], 1
+    ripgrep = os.path.basename(words[0]) == "rg"
+    flags, operands, named, index = words[:1], [], False, 1
     while index < len(words):
         word, index = words[index], index + 1
-        if GREP_PATTERN.match(word):
-            index += 1
+        if word == "--":
+            operands += words[index:]
+            break
+        if not word.startswith("-"):
+            operands.append(word)
             continue
-        if GREP_VALUED.match(word):
-            kept += [word, *words[index:index + 1]]
-            index += 1
+        flag, glued = valued(word, ripgrep)
+        named = named or flag in ("-e", "-f", "--regexp", "--file")
+        value = words[index:index + 1] if flag and not glued else []
+        index += len(value)
+        if flag == "--regexp":
             continue
-        if named or word.startswith("-"):
-            kept.append(word)
+        if flag == "-e":
+            flags += [word[:word.index("e")]] if word.index("e") > 1 else []
             continue
-        named = True
-    return " ".join(kept)
+        flags += [word, *value]
+    # After `--` a file may be named like a flag, and must not pass for one.
+    files = operands if named else operands[1:]
+    return " ".join(flags + [re.sub(r"^-", "./-", name) for name in files])
 
 
 def checkouts(cwd: str) -> list:

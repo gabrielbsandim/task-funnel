@@ -7,6 +7,8 @@ block": the second kind is what keeps the guard installed.
 
 Run: python3 tests/test-hooks.py
 """
+from __future__ import annotations
+
 import json
 import os
 import subprocess
@@ -148,6 +150,40 @@ for cmd, want in [
     ("grep --regexp=KEY .env", BLOCK),
     ("grep -rn KEY --include .env .", BLOCK),
     ("grep .env .env", BLOCK),
+    # A pattern that is quoted, empty, attached or in a file still leaves the file to be read.
+    ('grep "^export " .env', BLOCK),
+    ('grep "" .env', BLOCK),
+    ('grep -e "a b" .env', BLOCK),
+    ('grep -e"a b" .env', BLOCK),
+    ("grep -eKEY .env", BLOCK),
+    ("grep -ec .env", BLOCK),
+    ("grep -f pats.txt .env", BLOCK),
+    ("grep -- -x .env", BLOCK),
+    ("grep KEY -- -c .env", BLOCK),
+    ("rg -tc KEY .env", BLOCK),
+    ("sed 's/a/b/; s/c/d/' .env", BLOCK),
+    ("sed 's/a/b/;s/c/d/' .env", BLOCK),
+    ('cat "/home/x/a; b/.env"', BLOCK),
+    ("grep -c 'a b' .env", PASS),
+    ("grep -ce 'a b' .env", PASS),
+    ("grep -e .env .gitignore", PASS),
+    ("grep -rn 'cat .env' src", PASS),
+    ("sed 's/a .env/b/' notes.md", PASS),
+    # -q prints nothing, and -L follows links in ripgrep, where grep lists files with it.
+    ("grep -q KEY .env", PASS),
+    ("grep --quiet KEY .env", PASS),
+    ("rg -L KEY .env", BLOCK),
+    # A string a shell runs is code, whatever the path in it and whatever wraps the shell.
+    ('bash -c "cat src/.env"', BLOCK),
+    ('bash -lc "cat .env"', BLOCK),
+    ("sudo sh -c 'cat .env'", BLOCK),
+    ("sudo bash <<'EOF'\ncat .env\nEOF", BLOCK),
+    ("bash -c 'echo ok'; ls .env", PASS),
+    # A substitution inside double quotes has quotes of its own, and may not close.
+    ('echo "$(grep KEY "/home/x/My Docs/.env")"', BLOCK),
+    ('echo "$(grep "a b" .env)"', BLOCK),
+    ("echo \"$(grep '(' x)\"; cat .env", BLOCK),
+    ('echo "$(date "+%d %m")"; ls .env', PASS),
 ]:
     check(f"env-guard: {cmd}", run("env-guard.py", bash(cmd)), want)
 
@@ -303,6 +339,18 @@ with tempfile.TemporaryDirectory() as tmp:
         ("xfail added", edit("/r/tests/test_a.py", "def test_a", "@pytest.mark.xfail\ndef test_a"), BLOCK),
         ("skip in a test folder's README", write(os.path.join(tmp, "tests", "README.md"), "Never use it.only here\n"), PASS),
         ("a skip that is not a test's", edit(test_file, "a", 'items.skip("a")'), PASS),
+        *((f"hook skipped inside {name}", bash(f"{shell} 'git push --no-verify'"), BLOCK)
+          for name, shell in (("a login shell", "bash -lc"), ("env bash", "env bash -c"),
+                              ("sudo sh", "sudo sh -c"), ("a shell with options", "bash -euo pipefail -c"))),
+        ("the flag in a message, beside a shell", bash("bash -lc 'npm test'; git commit -m 'never git push --no-verify'"), PASS),
+        ("a second push that skips the hook", edit(src, "run('git push --no-verify')",
+                                                   "run('git push --no-verify')\nrun('git push --no-verify')"), BLOCK),
+        *((f"the short form before {name}", write(os.path.join(tmp, "package.json"), text), BLOCK)
+          for name, text in (("a quote", '{"c": "git commit -n"}'), ("a semicolon", '{"c": "git commit -n; ls"}'),
+                             ("a parenthesis", '{"c": "(git commit -n)"}'))),
+        ("unittest skipIf that is always true", edit("/r/tests/test_a.py", "def test_a", "@unittest.skipIf(True, 'x')\ndef test_a"), BLOCK),
+        ("unittest skipUnless that is never true", edit("/r/tests/test_a.py", "def test_a", "@unittest.skipUnless(False, 'x')\ndef test_a"), BLOCK),
+        ("unittest skipUnless on a condition", edit("/r/tests/test_a.py", "def test_a", "@unittest.skipUnless(HAS_GIT, 'x')\ndef test_a"), PASS),
         ("threshold removed", edit(cfg, "lines: 90", ""), BLOCK),
         ("threshold in JSON", edit("/r/jest.config.json", '"lines": 90', '"lines": 50'), BLOCK),
         ("fail_under", edit("/r/.coveragerc", "fail_under = 90", "fail_under = 50"), BLOCK),
