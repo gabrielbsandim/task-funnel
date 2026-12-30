@@ -50,6 +50,17 @@ branch_at() {
   done
 }
 
+# By the issue number its branch carries, or by the path of a folder that is gone.
+worktrees_for() {
+  local rec
+  each_worktree | while IFS= read -r rec; do
+    case "${rec%% *}" in
+      */"$1"-*|*-"$1") printf '%s\n' "${rec#* }"; continue ;;
+    esac
+    [ "${rec#* }" != "$1" ] || printf '%s\n' "$1"
+  done
+}
+
 # A commit made on this branch, and not one that a merge or a creation brought in.
 has_own_commit() {
   local moves
@@ -244,10 +255,7 @@ case "$cmd" in
     [ -n "$target" ] || target="$PWD"
     if [ ! -d "$target" ]; then
       # Accept an issue number and find the worktree whose branch carries it.
-      found="$(each_worktree | while IFS= read -r rec; do
-        case "${rec%% *}" in */"$target"-*|*-"$target") printf '%s\n' "${rec#* }"; continue ;; esac
-        [ "${rec#* }" != "$target" ] || printf '%s\n' "$target"
-      done)"
+      found="$(worktrees_for "$target")"
       [ -n "$found" ] || die "no worktree matches \"$target\""
       case "$found" in *$'\n'*) die "issue $target has more than one worktree, name the path:"$'\n'"$found" ;; esac
       target="$found"

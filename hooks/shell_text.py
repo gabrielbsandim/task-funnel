@@ -61,9 +61,25 @@ def executed(cmd: str, whole: bool = False) -> str:
 
 def _kept(text: str) -> str:
     """One word standing for a quoted one. A flag glued to its value keeps the flag."""
-    if any(ch.isspace() for ch in text) and not SPACED_PATH.fullmatch(text):
+    if SPACED_PATH.fullmatch(text):
+        return re.sub(r"[\s;&|<>()`'\"]", "_", text)
+    if any(ch.isspace() for ch in text):
         text = re.split(r"[\s;&|<>()`$]", text)[0] if text.startswith("-") else ""
-    return re.sub(r"[\s;&|]", "_", text) or "_"
+    return re.sub(r"[;&|]", "_", text) or "_"
+
+
+def _runs_shell(words: list) -> bool:
+    ran = program(" ".join(words))
+    return bool(ran) and os.path.basename(ran[0]) in SHELLS
+
+
+def _takes_code(words: list) -> bool:
+    """The next word is what a shell's own `-c` runs, and not an argument of its script."""
+    if not words or not INLINE.fullmatch(words[-1]) or not _runs_shell(words):
+        return False
+    options = program(" ".join(words))[1:]
+    return all(word[0] in "-+" or before.endswith(("o", "O", "file"))
+               for before, word in zip([""] + options, options))
 
 
 def _closing(cmd: str, start: int, nested: bool) -> int:
@@ -110,15 +126,10 @@ def _parse(cmd: str, segments: list, whole: bool) -> None:
     word, prose, started = [], False, False
     i, n = 0, len(cmd)
 
-    def runs_shell() -> bool:
-        ran = program(" ".join(words))
-        return bool(ran) and os.path.basename(ran[0]) in SHELLS
-
     def end_word() -> None:
         nonlocal word, prose, started
         text = "".join(word)
-        inline = bool(words) and INLINE.fullmatch(words[-1]) and runs_shell()
-        if started and (inline or words[:1] == ["eval"]):
+        if started and (_takes_code(words) or words[:1] == ["eval"]):
             _parse(text, segments, whole)
         elif started and whole:
             words.append(_kept(text) if words else text)
@@ -164,7 +175,7 @@ def _parse(cmd: str, segments: list, whole: bool) -> None:
             start = i
             while i < n and not cmd[i].isspace() and cmd[i] not in SEPARATORS:
                 i += 1
-            heredocs.append((cmd[start:i].strip("'\""), strip_tabs, runs_shell()))
+            heredocs.append((cmd[start:i].strip("'\""), strip_tabs, _runs_shell(words)))
             continue
         if c == "\n" and heredocs:
             end_segment()

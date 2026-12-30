@@ -179,6 +179,8 @@ for cmd, want in [
     ("sudo sh -c 'cat .env'", BLOCK),
     ("sudo bash <<'EOF'\ncat .env\nEOF", BLOCK),
     ("bash -c 'echo ok'; ls .env", PASS),
+    ("git commit -m \"fix: do not 'cat' config/.env\"", PASS),
+    ('git commit -m "docs: a reader (cat) of config/.env"', PASS),
     # A substitution inside double quotes has quotes of its own, and may not close.
     ('echo "$(grep KEY "/home/x/My Docs/.env")"', BLOCK),
     ('echo "$(grep "a b" .env)"', BLOCK),
@@ -343,6 +345,8 @@ with tempfile.TemporaryDirectory() as tmp:
           for name, shell in (("a login shell", "bash -lc"), ("env bash", "env bash -c"),
                               ("sudo sh", "sudo sh -c"), ("a shell with options", "bash -euo pipefail -c"))),
         ("the flag in a message, beside a shell", bash("bash -lc 'npm test'; git commit -m 'never git push --no-verify'"), PASS),
+        ("a script's own flag before a string", bash("bash run.sh -config 'git push --no-verify'"), PASS),
+        ("a shell option with a value before -c", bash("bash -o pipefail -c 'git push --no-verify'"), BLOCK),
         ("a second push that skips the hook", edit(src, "run('git push --no-verify')",
                                                    "run('git push --no-verify')\nrun('git push --no-verify')"), BLOCK),
         *((f"the short form before {name}", write(os.path.join(tmp, "package.json"), text), BLOCK)
